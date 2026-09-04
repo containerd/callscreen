@@ -1,0 +1,102 @@
+/*
+   Copyright The containerd Authors.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+package callscreen
+
+import (
+	"errors"
+	"net/netip"
+	"net/url"
+)
+
+// classSet is a bitmask of address classes, with bit c-1 representing class c.
+type classSet uint64
+
+// bit returns the set containing only c. c must be a defined class.
+func bit(c Class) classSet { return 1 << (c - 1) }
+
+// has reports whether c is in the set.
+func (s classSet) has(c Class) bool { return s&bit(c) != 0 }
+
+// A Policy checks destination addresses and URL schemes against a baseline
+// set by its target.
+//
+// A Policy is read-only after construction. One Policy may serve multiple
+// clients.
+type Policy struct {
+	// classes is the permitted set: ClassPublic plus the class of an
+	// address-literal target.
+	classes classSet
+
+	// scheme is the scheme baseline, "https" or "http". An http baseline
+	// permits both schemes.
+	scheme string
+
+	// target is the caller-supplied target URL. Its scheme sets scheme.
+	target *url.URL
+}
+
+// New builds a Policy and returns an error if any option is invalid or
+// WithTarget is absent.
+func New(opts ...Option) (*Policy, error) {
+	var c config
+	for _, opt := range opts {
+		if err := opt(&c); err != nil {
+			return nil, err
+		}
+	}
+	if c.target == nil {
+		return nil, errors.New("callscreen: New: WithTarget required")
+	}
+	p := &Policy{
+		classes: bit(ClassPublic),
+		scheme:  c.target.Scheme,
+		target:  c.target,
+	}
+	if addr, err := netip.ParseAddr(c.target.Hostname()); err == nil {
+		p.classes |= bit(Classify(addr))
+	}
+	return p, nil
+}
+
+// check returns nil for a permitted destination or a Denial for a policy
+// violation. A nil u skips the scheme check. An invalid addr skips address
+// checks.
+func (p *Policy) check(u *url.URL, addr netip.Addr, port int) *Denial {
+	class := Classify(addr)
+	deny := func(r Reason) *Denial {
+		return &Denial{URL: copyURL(u), Addr: addr, Port: port, Class: class, Reason: r}
+	}
+	if addr.IsValid() && !p.classes.has(class) {
+		return deny(ReasonClass)
+	}
+	if u != nil && !p.schemePermitted(u.Scheme) {
+		return deny(ReasonScheme)
+	}
+	return nil
+}
+
+// schemePermitted reports whether the policy permits scheme. It permits https
+// always and http only with an http baseline.
+func (p *Policy) schemePermitted(scheme string) bool {
+	switch scheme {
+	case "https":
+		return true
+	case "http":
+		return p.scheme == "http"
+	}
+	return false
+}

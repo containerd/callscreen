@@ -21,6 +21,10 @@ linters:
       - common-false-positives
       - legacy
       - std-error-handling
+    rules:
+      - path: doc\.go
+        linters:
+          - dupword
 formatters:
   enable:
     - gofmt

@@ -15,4 +15,35 @@
 */
 
 // Package callscreen enforces constraints on destination IP address and scheme.
+//
+// # Address class
+//
+// Destinations are classified by their IP address. A policy can be set
+// permitting a client to reach destinations of a particular class. The baseline
+// policy permits public addresses, plus the target's address classes.
+//
+//	                      destination
+//	baseline        pub  priv  loop  link  cgnat  meta  test  resv
+//	public           Y    .     .     .      .     .     .     .
+//	private          Y    Y     .     .      .     .     .     .
+//	loopback         Y    .     Y     .      .     .     .     .
+//	link-local       Y    .     .     Y      .     .     .     .
+//	carrier NAT      Y    .     .     .      Y     .     .     .
+//	metadata         Y    .     .     .      .     Y     .     .
+//	testing          Y    .     .     .      .     .     Y     .
+//	reserved         Y    .     .     .      .     .     .     Y
+//
+// [Classify] reports an address's [Class].
+//
+// # Scheme
+//
+// Requests are classified by scheme. HTTP is only permitted if the initial
+// baseline was HTTP, otherwise subsequent requests must all be HTTPS. No other
+// scheme is permitted.
+//
+// # Choosing a baseline
+//
+// [New] requires [WithTarget], which sets the scheme baseline from the target
+// URL. An address-literal target adds its class: http://127.0.0.1:5000 permits
+// loopback and public addresses over http or https.
 package callscreen
