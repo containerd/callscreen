@@ -17,9 +17,13 @@
 package callscreen
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"net/url"
+	"syscall"
+	"time"
 )
 
 // classSet is a bitmask of address classes, with bit c-1 representing class c.
@@ -47,6 +51,13 @@ type Policy struct {
 
 	// target is the caller-supplied target URL. Its scheme sets scheme.
 	target *url.URL
+
+	// dialer is a non-nil copy of the configured dialer. The caller's
+	// control hooks are saved in callerControlContext and callerControl
+	// to run after the policy check.
+	dialer               *net.Dialer
+	callerControlContext func(context.Context, string, string, syscall.RawConn) error
+	callerControl        func(string, string, syscall.RawConn) error
 }
 
 // New builds a Policy and returns an error if any option is invalid or
@@ -69,6 +80,16 @@ func New(opts ...Option) (*Policy, error) {
 	if addr, err := netip.ParseAddr(c.target.Hostname()); err == nil {
 		p.classes |= bit(Classify(addr))
 	}
+	p.dialer = c.dialer
+	if p.dialer == nil {
+		// http.DefaultTransport dials with these settings.
+		p.dialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	}
+	p.callerControlContext, p.dialer.ControlContext = p.dialer.ControlContext, nil
+	p.callerControl, p.dialer.Control = p.dialer.Control, nil
+	// ControlContext checks the policy immediately before connect, then
+	// runs the caller's control hooks.
+	p.dialer.ControlContext = p.controlContext()
 	return p, nil
 }
 

@@ -46,4 +46,13 @@
 // [New] requires [WithTarget], which sets the scheme baseline from the target
 // URL. An address-literal target adds its class: http://127.0.0.1:5000 permits
 // loopback and public addresses over http or https.
+//
+// # Where the checks run
+//
+// The policy's ControlContext hook checks each address [net.Dialer] attempts,
+// immediately before connect. The dialer does not connect to an address the
+// hook rejects. When a TCP dial's host resolves to multiple IP addresses,
+// net.Dialer tries each in order until one succeeds (see [net.Dial]). A DNS
+// name with records for both permitted and refused addresses can connect to a
+// permitted one.
 package callscreen

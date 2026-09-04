@@ -1,0 +1,101 @@
+/*
+   Copyright The containerd Authors.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+*/
+
+package callscreen
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"syscall"
+)
+
+// WithDialer supplies the net.Dialer for the policy's name resolution and
+// connections. Without WithDialer, the policy uses a net.Dialer with
+// http.DefaultTransport's dial settings: a Timeout of 30 seconds and a
+// KeepAlive of 30 seconds. New copies d when it builds the policy.
+//
+// Pass a dialer to change the timeout or keep-alive settings, to set a local
+// address or a resolver, or to run a hook on each socket. A supplied dialer's
+// Timeout and KeepAlive replace the defaults. A dialer with a zero Timeout does
+// not limit a dial.
+//
+// Immediately before each connect, the policy's ControlContext hook checks the
+// address and then runs d's ControlContext or Control hook. d's hook runs only
+// for permitted addresses, and d does not connect to an address the policy's
+// hook rejects. When a TCP dial's host resolves to multiple IP addresses, d
+// tries each in order until one succeeds (see [net.Dial]). If the policy's hook
+// rejects every attempt, the dial returns a *net.OpError that wraps a *Denial.
+func WithDialer(d *net.Dialer) Option {
+	return func(c *config) error {
+		if d == nil {
+			return errors.New("callscreen: WithDialer: nil dialer")
+		}
+		cp := *d
+		c.dialer = &cp
+		return nil
+	}
+}
+
+// dialContext dials a direct request through the policy's dialer. It passes the
+// host to net.Dialer to preserve its RFC 6555 behavior. ControlContext checks
+// each candidate address immediately before connect, including an address
+// literal.
+//
+// An address that is not host:port, such as a Unix socket path, is an error.
+func (p *Policy) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if _, _, err := net.SplitHostPort(address); err != nil {
+		return nil, fmt.Errorf("callscreen: DialContext: address %q is not host:port", address)
+	}
+	return p.dialer.DialContext(ctx, network, address)
+}
+
+// controlContext returns a hook that checks the address before calling the
+// caller's ControlContext or Control hook. net.Dialer calls it for each
+// candidate address immediately before connect, including both address
+// families in an RFC 6555 race.
+func (p *Policy) controlContext() func(context.Context, string, string, syscall.RawConn) error {
+	callerContext := p.callerControlContext
+	callerPlain := p.callerControl
+	return func(ctx context.Context, network, address string, c syscall.RawConn) error {
+		if d := p.veto(address); d != nil {
+			return d
+		}
+		switch {
+		case callerContext != nil:
+			return callerContext(ctx, network, address, c)
+		case callerPlain != nil:
+			return callerPlain(network, address, c)
+		}
+		return nil
+	}
+}
+
+// veto returns the denial for a candidate address, or nil if it is permitted.
+// It checks the address immediately before connect. It calls check to apply
+// the address class rule.
+//
+// It returns nil for an address that is not an IP address and port.
+func (p *Policy) veto(address string) *Denial {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return nil
+	}
+	// The dialer receives an address. This check omits the URL scheme.
+	return p.check(nil, ap.Addr(), int(ap.Port()))
+}

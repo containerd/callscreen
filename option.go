@@ -18,6 +18,7 @@ package callscreen
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 )
 
@@ -27,6 +28,7 @@ type Option func(*config) error
 
 // config is what the options write and New reads.
 type config struct {
+	dialer *net.Dialer
 	target *url.URL
 }
 
