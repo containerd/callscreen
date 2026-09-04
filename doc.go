@@ -55,4 +55,22 @@
 // net.Dialer tries each in order until one succeeds (see [net.Dial]). A DNS
 // name with records for both permitted and refused addresses can connect to a
 // permitted one.
+//
+// # The target's first attempt
+//
+// The baseline includes the classes recorded for the target. [New] records an
+// address-literal target's class. For a hostname target, the policy records one
+// class: the class of the first address dialed for the target. Because the
+// recorded class is added to the baseline, the address class rule permits that
+// address. If a dial to the target fails before it attempts an address, such as
+// when the name lookup fails, the policy records the target's class from the
+// next dial to the target that attempts an address.
+//
+// Later attempts are checked against the baseline, which then includes the
+// recorded class.
+//
+// Target matching ignores the port. Hostnames are compared after ASCII
+// lowercasing and removal of one trailing dot. An internationalized target name
+// is converted to Punycode as net/http converts a request host:
+// münchen.example.com and xn--mnchen-3ya.example.com are the same target.
 package callscreen

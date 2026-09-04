@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -38,11 +39,10 @@ func (s classSet) has(c Class) bool { return s&bit(c) != 0 }
 // A Policy checks destination addresses and URL schemes against a baseline
 // set by its target.
 //
-// A Policy is read-only after construction. One Policy may serve multiple
-// clients.
+// One Policy may serve multiple clients.
 type Policy struct {
-	// classes is the permitted set: ClassPublic plus the class of an
-	// address-literal target.
+	// classes is the configured baseline: ClassPublic. Only New sets it,
+	// so a zero Policy permits no class.
 	classes classSet
 
 	// scheme is the scheme baseline, "https" or "http". An http baseline
@@ -51,6 +51,19 @@ type Policy struct {
 
 	// target is the caller-supplied target URL. Its scheme sets scheme.
 	target *url.URL
+
+	// targetID identifies dials to the target.
+	targetID targetID
+
+	// mu guards recorded.
+	mu sync.Mutex
+
+	// recorded contains the derived classes of the target. For an
+	// address-literal target, New sets it from the class of the address. For a
+	// hostname target, it is set from the class computed for the first address
+	// dialed for the target, and it is empty until then. The permitted set is
+	// classes plus recorded.
+	recorded classSet
 
 	// dialer is a non-nil copy of the configured dialer. The caller's
 	// control hooks are saved in callerControlContext and callerControl
@@ -77,8 +90,10 @@ func New(opts ...Option) (*Policy, error) {
 		scheme:  c.target.Scheme,
 		target:  c.target,
 	}
-	if addr, err := netip.ParseAddr(c.target.Hostname()); err == nil {
-		p.classes |= bit(Classify(addr))
+	p.targetID = newTargetID(c.target)
+	if p.targetID.addr.IsValid() {
+		// An address literal can be classified at construction.
+		p.recorded = bit(Classify(p.targetID.addr))
 	}
 	p.dialer = c.dialer
 	if p.dialer == nil {
@@ -101,7 +116,7 @@ func (p *Policy) check(u *url.URL, addr netip.Addr, port int) *Denial {
 	deny := func(r Reason) *Denial {
 		return &Denial{URL: copyURL(u), Addr: addr, Port: port, Class: class, Reason: r}
 	}
-	if addr.IsValid() && !p.classes.has(class) {
+	if addr.IsValid() && !p.permitted().has(class) {
 		return deny(ReasonClass)
 	}
 	if u != nil && !p.schemePermitted(u.Scheme) {
@@ -120,4 +135,13 @@ func (p *Policy) schemePermitted(scheme string) bool {
 		return p.scheme == "http"
 	}
 	return false
+}
+
+// normalize removes the zone and extracts IPv4 from IPv4-mapped addresses,
+// 64:ff9b::/96, and 6to4 addresses. An invalid address is returned unchanged.
+func normalize(addr netip.Addr) netip.Addr {
+	if !addr.IsValid() {
+		return addr
+	}
+	return unwrapEmbedded(addr.WithZone(""))
 }

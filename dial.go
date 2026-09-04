@@ -55,14 +55,25 @@ func WithDialer(d *net.Dialer) Option {
 // dialContext dials a direct request through the policy's dialer. It passes the
 // host to net.Dialer to preserve its RFC 6555 behavior. ControlContext checks
 // each candidate address immediately before connect, including an address
-// literal.
+// literal. A dial to the target has a context value that lets ControlContext
+// record the target's class.
 //
 // An address that is not host:port, such as a Unix socket path, is an error.
 func (p *Policy) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	if _, _, err := net.SplitHostPort(address); err != nil {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
 		return nil, fmt.Errorf("callscreen: DialContext: address %q is not host:port", address)
 	}
-	return p.dialer.DialContext(ctx, network, address)
+	if p.isTarget(host) {
+		ctx = withTargetDial(ctx)
+	}
+	d := p.dialer
+	if d == nil {
+		// A zero Policy permits no address class. This dialer refuses
+		// every address.
+		d = &net.Dialer{ControlContext: p.controlContext()}
+	}
+	return d.DialContext(ctx, network, address)
 }
 
 // controlContext returns a hook that checks the address before calling the
@@ -73,7 +84,7 @@ func (p *Policy) controlContext() func(context.Context, string, string, syscall.
 	callerContext := p.callerControlContext
 	callerPlain := p.callerControl
 	return func(ctx context.Context, network, address string, c syscall.RawConn) error {
-		if d := p.veto(address); d != nil {
+		if d := p.veto(ctx, address); d != nil {
 			return d
 		}
 		switch {
@@ -87,14 +98,18 @@ func (p *Policy) controlContext() func(context.Context, string, string, syscall.
 }
 
 // veto returns the denial for a candidate address, or nil if it is permitted.
-// It checks the address immediately before connect. It calls check to apply
-// the address class rule.
+// It checks the address immediately before connect. On a dial to the target,
+// it first records the address's class if the target has no recorded class. It
+// calls check to apply the address class rule.
 //
 // It returns nil for an address that is not an IP address and port.
-func (p *Policy) veto(address string) *Denial {
+func (p *Policy) veto(ctx context.Context, address string) *Denial {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
 		return nil
+	}
+	if isTargetDial(ctx) {
+		p.recordFirst(ap.Addr())
 	}
 	// The dialer receives an address. This check omits the URL scheme.
 	return p.check(nil, ap.Addr(), int(ap.Port()))

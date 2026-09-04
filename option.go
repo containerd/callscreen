@@ -36,7 +36,8 @@ type config struct {
 // The URL must contain an http or https scheme and a host, such as
 // "http://127.0.0.1:5000". The port does not affect the policy.
 //
-// An address-literal target adds its address class to the baseline.
+// The target host adds an address class to the baseline. An address literal
+// adds its class. A hostname adds the class of the first address dialed for it.
 //
 // A policy accepts one target.
 func WithTarget(rawURL string) Option {

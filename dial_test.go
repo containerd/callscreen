@@ -371,7 +371,7 @@ func TestVetoPermitsEachFormOfPermittedAddress(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := mustPolicy(t, WithTarget(tt.target))
 
-			got := p.veto(tt.address)
+			got := p.veto(context.Background(), tt.address)
 
 			if got != nil {
 				t.Errorf("veto(%q) = %v, want nil", tt.address, got)
@@ -394,7 +394,7 @@ func TestVetoDeniesEachFormOfRefusedAddress(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := p.veto(tt.address)
+			got := p.veto(context.Background(), tt.address)
 
 			if got == nil {
 				t.Fatalf("veto(%q) = nil, want a denial with Reason %v", tt.address, tt.wantReason)

@@ -164,12 +164,12 @@ func TestNewBaseline(t *testing.T) {
 				t.Errorf("New() with %s: scheme baseline = %q, want %q", tt.name, p.scheme, tt.wantScheme)
 			}
 			for _, c := range tt.wantIn {
-				if !p.classes.has(c) {
+				if !p.permitted().has(c) {
 					t.Errorf("New() with %s: permitted set has(%v) = false, want true", tt.name, c)
 				}
 			}
 			for _, c := range tt.wantOut {
-				if p.classes.has(c) {
+				if p.permitted().has(c) {
 					t.Errorf("New() with %s: permitted set has(%v) = true, want false", tt.name, c)
 				}
 			}
