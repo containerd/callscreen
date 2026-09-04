@@ -42,11 +42,13 @@ import (
 //
 // Immediately before each connect to a destination, the policy's
 // ControlContext hook checks the address and then runs d's ControlContext or
-// Control hook. d's hook runs only for permitted addresses, and d does not
-// connect to an address the policy's hook rejects. When a TCP dial's host
-// resolves to multiple IP addresses, d tries each in order until one succeeds
-// (see [net.Dial]). If the policy's hook rejects every attempt, the dial
-// returns a *net.OpError that wraps a *Denial.
+// Control hook. d's hook runs for permitted addresses, and d does not connect
+// to an address the policy's hook rejects. When a TCP dial's host resolves to
+// multiple IP addresses, d tries each in order until one succeeds (see
+// [net.Dial]). If the policy's hook rejects every attempt, the dial returns a
+// *net.OpError that wraps a *Denial. In report-only mode, d's hook also runs
+// for addresses outside the permitted classes, and d connects to them. Use
+// OnDenial to observe denials.
 //
 // Connections to a proxy use d's settings and run d's hook. The proxy address
 // is exempt from policy checks.
@@ -89,11 +91,14 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 // caller's ControlContext or Control hook. net.Dialer calls it for each
 // candidate address immediately before connect, including both address
 // families in an RFC 6555 race.
+//
+// decide reports class denials in report-only mode and permits the caller's
+// hook to run.
 func (p *Policy) controlContext() func(context.Context, string, string, syscall.RawConn) error {
 	callerContext := p.callerControlContext
 	callerPlain := p.callerControl
 	return func(ctx context.Context, network, address string, c syscall.RawConn) error {
-		if d := p.veto(ctx, address); d != nil {
+		if d := p.decide(ctx, p.veto(ctx, address)); d != nil {
 			return d
 		}
 		switch {

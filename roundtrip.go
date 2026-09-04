@@ -88,7 +88,7 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, errors.New("callscreen: RoundTrip: nil request URL")
 	}
 	// The zero address limits this check to the scheme.
-	if d := rt.policy.check(req.URL, netip.Addr{}, 0); d != nil {
+	if d := rt.policy.decide(req.Context(), rt.policy.check(req.URL, netip.Addr{}, 0)); d != nil {
 		return nil, d
 	}
 

@@ -76,6 +76,8 @@
 // name with records for both permitted and refused addresses can connect to a
 // permitted one.
 //
+// Report-only mode reports a refused address and connects to it.
+//
 // # The target's first attempt
 //
 // The baseline includes the classes recorded for the target. [New] records an
@@ -160,4 +162,11 @@
 // A denied dial can coincide with an idle connection becoming available.
 // http.Transport may complete the request on that connection and discard the
 // dial error.
+//
+// # Rollout
+//
+// [ReportOnly] allows requests and dials to continue after class or scheme
+// denials. [OnDenial] receives those denials for logging or other reporting.
+// Direct requests that reuse a connection skip the dial checks; see [OnDenial]
+// for reporting behavior.
 package callscreen

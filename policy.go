@@ -76,6 +76,13 @@ type Policy struct {
 	// control hooks. Proxy addresses are exempt from policy checks.
 	proxyDialer *net.Dialer
 
+	// reportOnly permits policy violations.
+	reportOnly bool
+
+	// onDenial is the optional callback invoked by decide on the goroutine
+	// making the request or dial.
+	onDenial func(context.Context, *Denial)
+
 	// dialerSupplied records whether WithDialer supplied the dial settings.
 	// Wrap requires it to replace an existing transport dial function.
 	dialerSupplied bool
@@ -111,6 +118,8 @@ func New(opts ...Option) (*Policy, error) {
 	}
 	p.callerControlContext, p.dialer.ControlContext = p.dialer.ControlContext, nil
 	p.callerControl, p.dialer.Control = p.dialer.Control, nil
+	p.reportOnly = c.reportOnly
+	p.onDenial = c.onDenial
 	// Proxy connections retain the caller's control hooks and bypass the
 	// policy check.
 	proxyDialer := *p.dialer
@@ -126,6 +135,9 @@ func New(opts ...Option) (*Policy, error) {
 // check returns nil for a permitted destination or a Denial for a policy
 // violation. A nil u skips the scheme check. An invalid addr skips address
 // checks.
+//
+// Callers pass check's result to decide to apply report-only mode and invoke
+// the denial callback.
 func (p *Policy) check(u *url.URL, addr netip.Addr, port int) *Denial {
 	class := Classify(addr)
 	deny := func(r Reason) *Denial {

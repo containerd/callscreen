@@ -17,6 +17,7 @@
 package callscreen_test
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -128,5 +129,46 @@ func ExamplePolicy_Wrap() {
 	}
 	fmt.Println(resp.StatusCode, string(body))
 	// Output:
+	// 200 ok
+}
+
+// In report-only mode, the policy sends each violation to the OnDenial callback
+// and lets the request proceed. The target permits public addresses over http
+// or https. The test server listens on a loopback address, which the target
+// does not permit. The policy reports the address and connects to it.
+func ExampleReportOnly() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "ok")
+	}))
+	defer server.Close()
+	p, err := callscreen.New(
+		callscreen.WithTarget("http://registry.example.com"),
+		callscreen.ReportOnly(),
+		callscreen.OnDenial(func(_ context.Context, d *callscreen.Denial) {
+			fmt.Println("reported:", d.Addr, d.Class)
+		}),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	rt, err := p.Wrap(&http.Transport{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	client := &http.Client{Transport: rt}
+
+	resp, err := client.Get(server.URL)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(resp.StatusCode, string(body))
+	// Output:
+	// reported: 127.0.0.1 loopback
 	// 200 ok
 }
