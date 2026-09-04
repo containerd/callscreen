@@ -103,7 +103,7 @@ func foldName(name string) string {
 }
 
 // permitted returns the configured classes plus the classes recorded from the
-// target.
+// target. Connections permitted before recording remain permitted when reused.
 func (p *Policy) permitted() classSet {
 	p.mu.Lock()
 	defer p.mu.Unlock()

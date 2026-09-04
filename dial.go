@@ -35,12 +35,21 @@ import (
 // Timeout and KeepAlive replace the defaults. A dialer with a zero Timeout does
 // not limit a dial.
 //
-// Immediately before each connect, the policy's ControlContext hook checks the
-// address and then runs d's ControlContext or Control hook. d's hook runs only
-// for permitted addresses, and d does not connect to an address the policy's
-// hook rejects. When a TCP dial's host resolves to multiple IP addresses, d
-// tries each in order until one succeeds (see [net.Dial]). If the policy's hook
-// rejects every attempt, the dial returns a *net.OpError that wraps a *Denial.
+// Wrap requires WithDialer for a transport with DialContext or Dial set because
+// a function value does not expose its dialer settings. The RoundTripper from
+// Wrap dials through the policy's copy of d and never calls the transport's
+// DialContext or Dial.
+//
+// Immediately before each connect to a destination, the policy's
+// ControlContext hook checks the address and then runs d's ControlContext or
+// Control hook. d's hook runs only for permitted addresses, and d does not
+// connect to an address the policy's hook rejects. When a TCP dial's host
+// resolves to multiple IP addresses, d tries each in order until one succeeds
+// (see [net.Dial]). If the policy's hook rejects every attempt, the dial
+// returns a *net.OpError that wraps a *Denial.
+//
+// Connections to a proxy use d's settings and run d's hook. The proxy address
+// is exempt from policy checks.
 func WithDialer(d *net.Dialer) Option {
 	return func(c *config) error {
 		if d == nil {

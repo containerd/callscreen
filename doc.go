@@ -16,6 +16,21 @@
 
 // Package callscreen enforces constraints on destination IP address and scheme.
 //
+// A server can direct a client to other destinations through redirects, DNS
+// answers, and URLs in responses, such as WWW-Authenticate realms, Link
+// headers, and response bodies. callscreen checks destinations against the
+// caller's policy. It checks each request the wrapped client sends, including
+// each redirect that [http.Client] follows, and each address the dialer
+// attempts for a DNS name. A URL that the application reads from a response is
+// checked when the application requests it through the wrapped client.
+//
+// # What the library covers
+//
+// The policy applies to requests made through the [http.RoundTripper] returned
+// by [Policy.Wrap]. Dependencies must use that RoundTripper for their requests
+// to be checked. The library does not install the policy on global clients or
+// transports.
+//
 // # Address class
 //
 // Destinations are classified by their IP address. A policy can be set
@@ -49,6 +64,11 @@
 //
 // # Where the checks run
 //
+// The RoundTripper checks the scheme on every request, including redirect
+// hops. For a direct request, the policy checks the destination address when
+// the dialer opens a new connection. A request sent through a proxy receives
+// only the scheme check.
+//
 // The policy's ControlContext hook checks each address [net.Dialer] attempts,
 // immediately before connect. The dialer does not connect to an address the
 // hook rejects. When a TCP dial's host resolves to multiple IP addresses,
@@ -73,4 +93,71 @@
 // lowercasing and removal of one trailing dot. An internationalized target name
 // is converted to Punycode as net/http converts a request host:
 // münchen.example.com and xn--mnchen-3ya.example.com are the same target.
+//
+// # Proxies
+//
+// The library applies the scheme rule to a request that the transport's Proxy
+// function sends to a proxy. It does not apply the address class rule to that
+// request, either to the proxy's address or to the destination's address.
+// net/http connects to the proxy, then forwards an http request or opens a
+// CONNECT tunnel for an https request. Through a SOCKS5 proxy, it opens a
+// SOCKS5 connection to the destination for either scheme.
+//
+// The Proxy function runs once per request. A request for which it returns no
+// proxy is dialed directly and receives the address checks. A transport with a
+// nil Proxy field sends every request directly.
+//
+// Direct and proxied requests use separate connection pools. A direct request
+// never reuses a connection opened through a proxy.
+//
+// # Installing into an existing transport
+//
+// [Policy.Wrap] makes two clones of an [http.Transport], one for direct
+// requests and one for proxied requests, and installs policy checks on both.
+// It preserves the caller's TLS configuration, timeouts, and HTTP/2
+// settings. Requests must use the returned RoundTripper to receive the checks.
+//
+// http.Transport.Clone runs HTTP/2 initialization on the original transport
+// (see Transport.Clone in net/http). On eligible transports this can populate
+// TLSClientConfig.NextProtos and TLSNextProto with net/http's defaults.
+//
+// Wrap sets DialContext on each clone. A DialContext turns off the HTTP/2
+// support that net/http enables by default (see
+// [http.Transport.ForceAttemptHTTP2]). When the original transport has
+// net/http's default HTTP/2 handler and [http.Transport.Protocols] is unset,
+// Wrap sets ForceAttemptHTTP2 on each clone, and each clone sets up its own
+// HTTP/2 handler and connection pool. Without Protocols set, a transport with
+// an empty TLSNextProto map keeps HTTP/2 off (see
+// [http.Transport.TLSNextProto]).
+//
+// Wrap returns an error for:
+//
+//   - A value other than a non-nil [*http.Transport].
+//   - A transport with DialTLSContext or DialTLS. These functions bypass the
+//     DialContext used for address checks.
+//   - A transport with DialContext or Dial unless [WithDialer] supplies its
+//     dialer settings. Those settings cannot be recovered from a function value.
+//   - A transport with caller-supplied TLSNextProto handlers, such as one
+//     configured by [golang.org/x/net/http2.ConfigureTransport]. Those
+//     handlers' connection pools can include connections established outside
+//     the policy.
+//
+// For HTTP/2, use net/http's built-in support. net/http enables HTTP/2 on a
+// transport without a custom dialer or TLS config. On a transport with one, set
+// ForceAttemptHTTP2, or set Protocols to include HTTP/2 (see
+// [http.Transport.ForceAttemptHTTP2]).
+//
+// # Denials
+//
+// The policy returns a [*Denial] when it blocks a request or dial. A denial
+// from the check before connect is wrapped in a [*net.OpError]. [errors.As]
+// extracts it through that error and the [*url.Error] returned by
+// [http.Client.Do], and errors.Is(err, [ErrDenied]) identifies a denial.
+// [Denial.Reason] identifies the rule the destination violated. An address
+// denial includes the address, class, and port. A scheme denial includes the
+// URL.
+//
+// A denied dial can coincide with an idle connection becoming available.
+// http.Transport may complete the request on that connection and discard the
+// dial error.
 package callscreen

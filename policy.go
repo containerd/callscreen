@@ -71,6 +71,14 @@ type Policy struct {
 	dialer               *net.Dialer
 	callerControlContext func(context.Context, string, string, syscall.RawConn) error
 	callerControl        func(string, string, syscall.RawConn) error
+
+	// proxyDialer connects to proxies using the caller's dial settings and
+	// control hooks. Proxy addresses are exempt from policy checks.
+	proxyDialer *net.Dialer
+
+	// dialerSupplied records whether WithDialer supplied the dial settings.
+	// Wrap requires it to replace an existing transport dial function.
+	dialerSupplied bool
 }
 
 // New builds a Policy and returns an error if any option is invalid or
@@ -96,12 +104,19 @@ func New(opts ...Option) (*Policy, error) {
 		p.recorded = bit(Classify(p.targetID.addr))
 	}
 	p.dialer = c.dialer
+	p.dialerSupplied = c.dialer != nil
 	if p.dialer == nil {
 		// http.DefaultTransport dials with these settings.
 		p.dialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	}
 	p.callerControlContext, p.dialer.ControlContext = p.dialer.ControlContext, nil
 	p.callerControl, p.dialer.Control = p.dialer.Control, nil
+	// Proxy connections retain the caller's control hooks and bypass the
+	// policy check.
+	proxyDialer := *p.dialer
+	proxyDialer.ControlContext = p.callerControlContext
+	proxyDialer.Control = p.callerControl
+	p.proxyDialer = &proxyDialer
 	// ControlContext checks the policy immediately before connect, then
 	// runs the caller's control hooks.
 	p.dialer.ControlContext = p.controlContext()

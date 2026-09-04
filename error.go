@@ -51,6 +51,7 @@ func (r Reason) String() string {
 }
 
 // Denial describes a destination rejected by a policy check.
+// errors.As can retrieve it through the *url.Error returned by http.Client.Do.
 type Denial struct {
 	// URL is a copy of the URL supplied to the check. It is nil for a check
 	// made with only an address. The copy keeps the URL's user information and
