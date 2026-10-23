@@ -1,0 +1,180 @@
+# callscreen
+
+callscreen is a Go library that limits the destinations an outbound HTTP
+client can reach. It wraps an `*http.Transport` and checks each request's
+scheme, and the IP address of each direct-dialed connection, against a policy
+built from a target URL.
+
+A server can send the client to other destinations through a redirect, a DNS
+answer that resolves to an internal address, or a URL in a response that the
+application then requests. callscreen checks every request sent through the
+wrapped transport, including each redirect that `http.Client` follows, and
+checks each address the dialer attempts for a DNS name immediately before it
+connects. A URL the application reads from a response is checked when the
+application requests it through the wrapped client.
+
+## Rules
+
+The policy's baseline comes from the target URL passed to `WithTarget`.
+
+**Address class.** callscreen classifies every IP address as one of public,
+private, loopback, link-local, carrier NAT, metadata, testing, or reserved.
+The baseline permits public addresses and the target's address class. A
+target of `http://127.0.0.1:5000` permits public and loopback addresses. For a
+hostname target, the target's class is the class of the first address dialed
+for that hostname. Until that dial, the policy permits public addresses only.
+
+**Scheme.** An `https` target permits only `https` requests. An `http` target
+permits `http` and `https` requests. The policy denies every other scheme.
+
+## Install
+
+```sh
+go get github.com/containerd/callscreen
+```
+
+callscreen requires Go 1.25.0 or later.
+
+## Usage
+
+Build a policy with `New` and `WithTarget`, wrap an `*http.Transport`, and use
+the result as the client's transport:
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+
+	"github.com/containerd/callscreen"
+)
+
+func main() {
+	p, err := callscreen.New(callscreen.WithTarget("https://registry.example.com"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	rt, err := p.Wrap(&http.Transport{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	client := &http.Client{Transport: rt}
+
+	// The policy denies the cloud metadata address before connecting.
+	_, err = client.Get("https://169.254.169.254/latest/meta-data/")
+	fmt.Println(errors.Is(err, callscreen.ErrDenied))
+}
+```
+
+### Detecting a denial
+
+A denied request returns an error that matches `callscreen.ErrDenied` with
+`errors.Is`. Use `errors.As` to get the `*callscreen.Denial`. Its `Reason` is
+`ReasonClass` or `ReasonScheme`. For an address denial, it also holds the
+address, its class, and the port:
+
+```go
+resp, err := client.Get(u)
+var d *callscreen.Denial
+if errors.As(err, &d) {
+	fmt.Println(d) // callscreen: blocked 10.0.0.5 port 443 (private): class not permitted
+	return
+}
+if err != nil {
+	log.Fatal(err)
+}
+defer resp.Body.Close()
+```
+
+### Report-only rollout
+
+`ReportOnly` lets requests and dials proceed after a denial. `OnDenial`
+receives each denial. Together they let an application log which requests the
+policy would deny before it denies them:
+
+```go
+p, err := callscreen.New(
+	callscreen.WithTarget("https://registry.example.com"),
+	callscreen.ReportOnly(),
+	callscreen.OnDenial(func(ctx context.Context, d *callscreen.Denial) {
+		log.Printf("callscreen would deny: %v", d)
+	}),
+)
+```
+
+`OnDenial` reports an address when the client dials it. In report-only mode,
+a connection opened to a denied address is reused without another report.
+
+### Transports with a custom dialer
+
+`Wrap` returns an error for a transport with `DialContext` or `Dial` set,
+unless the policy was built with `WithDialer`. A clone of
+`http.DefaultTransport` has `DialContext` set. Pass the `*net.Dialer` whose
+settings the wrapped transport should use. It dials through the policy's copy
+of that dialer:
+
+```go
+base := http.DefaultTransport.(*http.Transport).Clone()
+// The dial settings of http.DefaultTransport.
+dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+p, err := callscreen.New(
+	callscreen.WithTarget("https://registry.example.com"),
+	callscreen.WithDialer(dialer),
+)
+if err != nil {
+	log.Fatal(err)
+}
+rt, err := p.Wrap(base)
+if err != nil {
+	log.Fatal(err)
+}
+client := &http.Client{Transport: rt}
+```
+
+`Wrap` uses the `Proxy` function of the transport it receives. A clone of
+`http.DefaultTransport` has
+[`http.ProxyFromEnvironment`](https://pkg.go.dev/net/http#ProxyFromEnvironment)
+as its `Proxy` function, so a proxy set in the environment can receive the
+client's requests. Address checks are only applied for directly-dialed
+connections. Proxied requests do not receive the same check. If your
+application intends to support `http.ProxyFromEnvironment`, users should be
+aware that their proxy will need to enforce network policy itself. To apply
+the address checks to every request, set the transport's `Proxy` field to nil
+before calling `Wrap`:
+
+```go
+base.Proxy = nil
+```
+
+## Limits
+
+- The policy applies only to requests sent through the RoundTripper that
+  `Wrap` returns. callscreen does not install itself on `http.DefaultTransport`
+  or other global clients.
+- A request that the transport's `Proxy` function sends to a proxy receives
+  the scheme check only. The policy does not check the proxy's address or the
+  destination's address.
+- When a DNS name has records for both permitted and denied addresses, the
+  dialer tries each address in order and can connect to a permitted one.
+- `Wrap` returns an error for a transport with `DialTLSContext` or `DialTLS`
+  set, or for a transport with caller-supplied `TLSNextProto` handlers, such as
+  one set up by `golang.org/x/net/http2.ConfigureTransport`. For HTTP/2, use
+  net/http's built-in support: HTTP/2 is on for a transport without a custom
+  dialer or TLS config, and a transport with one needs `ForceAttemptHTTP2` set
+  to true or HTTP/2 in its `Protocols` field.
+
+The [package documentation](https://pkg.go.dev/github.com/containerd/callscreen)
+covers the full behavior.
+
+## Project details
+
+**callscreen** is a containerd sub-project, licensed under the [Apache 2.0 license](./LICENSE).
+As a containerd sub-project, you will find the:
+ * [Project governance](https://github.com/containerd/project/blob/main/GOVERNANCE.md),
+ * [Maintainers](https://github.com/containerd/project/blob/main/MAINTAINERS),
+ * and [Contributing guidelines](https://github.com/containerd/project/blob/main/CONTRIBUTING.md)
+
+information in our [`containerd/project`](https://github.com/containerd/project) repository.
