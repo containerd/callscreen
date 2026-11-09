@@ -121,8 +121,8 @@ var (
 	}
 
 	ipv6Table = []classEntry{
-		// RFC 4193 defines unique local addresses.
-		{netip.MustParsePrefix("fc00::/7"), ClassPrivate},
+		{netip.MustParsePrefix("fc00::/7"), ClassPrivate},  // RFC 4193 unique local
+		{netip.MustParsePrefix("fec0::/10"), ClassPrivate}, // RFC 3879 deprecated site-local
 
 		// This policy classifies the unspecified address as loopback.
 		{netip.MustParsePrefix("::1/128"), ClassLoopback}, // RFC 4291 section 2.5.3
@@ -146,6 +146,9 @@ var (
 		{netip.MustParsePrefix("100:0:0:1::/64"), ClassReserved}, // RFC 9780 dummy prefix
 		{netip.MustParsePrefix("5f00::/16"), ClassReserved},      // RFC 9602 segment routing SIDs
 		{netip.MustParsePrefix("64:ff9b:1::/48"), ClassReserved}, // RFC 8215 local-use IPv4/IPv6 translation
+
+		{netip.MustParsePrefix("::/96"), ClassReserved},           // RFC 4291 section 2.5.5.1 IPv4-compatible
+		{netip.MustParsePrefix("::ffff:0:0:0/96"), ClassReserved}, // RFC 2765 section 2.1 IPv4-translated
 
 		// These globally reachable prefixes override 2001::/23.
 		{netip.MustParsePrefix("2001:1::1/128"), ClassPublic},   // RFC 7723 Port Control Protocol anycast
