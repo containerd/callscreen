@@ -48,6 +48,11 @@
 //	testing          Y    .     .     .      .     .     Y     .
 //	reserved         Y    .     .     .      .     .     .     Y
 //
+// Address checks apply to whole classes and ignore the port. Permitting
+// [ClassPrivate] allows connections across every prefix in that class, such as
+// 10.0.0.0/8 and 192.168.0.0/16. Other non-public classes such as
+// [ClassLoopback] remain denied.
+//
 // [Classify] reports an address's [Class].
 //
 // # Scheme
@@ -118,6 +123,11 @@
 // requests and one for proxied requests, and installs policy checks on both.
 // It preserves the caller's TLS configuration, timeouts, and HTTP/2
 // settings. Requests must use the returned RoundTripper to receive the checks.
+// The returned [http.RoundTripper] implements CloseIdleConnections to close
+// idle connections in both cloned pools. [http.Client.CloseIdleConnections]
+// calls it when it is the client's transport or when a wrapping RoundTripper
+// forwards the call. Calling CloseIdleConnections on the original
+// [http.Transport] does not close connections in the clones.
 //
 // http.Transport.Clone runs HTTP/2 initialization on the original transport
 // (see Transport.Clone in net/http). On eligible transports this can populate
@@ -134,11 +144,15 @@
 //
 // Wrap returns an error for:
 //
-//   - A value other than a non-nil [*http.Transport].
+//   - A value other than a non-nil [*http.Transport]. [http.RoundTripper]
+//     decorators such as tracing or metrics wrappers must wrap the
+//     [http.RoundTripper] returned by [Policy.Wrap].
 //   - A transport with DialTLSContext or DialTLS. These functions bypass the
 //     DialContext used for address checks.
 //   - A transport with DialContext or Dial unless [WithDialer] supplies its
 //     dialer settings. Those settings cannot be recovered from a function value.
+//     [http.DefaultTransport] and its clones have DialContext set and require
+//     [WithDialer].
 //   - A transport with caller-supplied TLSNextProto handlers, such as one
 //     configured by [golang.org/x/net/http2.ConfigureTransport]. Those
 //     handlers' connection pools can include connections established outside
@@ -157,7 +171,9 @@
 // [http.Client.Do], and errors.Is(err, [ErrDenied]) identifies a denial.
 // [Denial.Reason] identifies the rule the destination violated. An address
 // denial includes the address, class, and port. A scheme denial includes the
-// URL.
+// URL. [Denial.Error] redacts URL passwords and query parameter values. The
+// [*url.Error] returned by [http.Client.Do] retains query parameter values in
+// [url.Error.URL].
 //
 // A denied dial can coincide with an idle connection becoming available.
 // http.Transport may complete the request on that connection and discard the

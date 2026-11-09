@@ -26,15 +26,50 @@ import (
 type Class int
 
 // The address classes start at one. Zero marks a destination without an
-// address, such as a scheme violation.
+// address, such as a scheme violation. [Classify] unwraps embedded IPv4
+// addresses before matching these prefixes.
 const (
+	// ClassPublic covers valid addresses outside the other classes,
+	// including 192.0.0.9/32 and 192.0.0.10/32 within 192.0.0.0/24 and
+	// 2001:1::1/128, 2001:1::2/128, 2001:1::3/128, 2001:3::/32,
+	// 2001:4:112::/48, 2001:20::/28, and 2001:30::/28 within 2001::/23.
 	ClassPublic Class = iota + 1
+
+	// ClassPrivate covers private and site-local networks: 10.0.0.0/8,
+	// 172.16.0.0/12, 192.168.0.0/16, fc00::/7 (excluding fd00:ec2::254/128
+	// and fd20:ce::254/128 in [ClassMetadata]), and fec0::/10.
 	ClassPrivate
+
+	// ClassLoopback covers loopback and unspecified addresses: 127.0.0.0/8,
+	// 0.0.0.0/8, ::1/128, and ::/128.
 	ClassLoopback
+
+	// ClassLinkLocal covers link-local unicast addresses: 169.254.0.0/16
+	// (excluding 169.254.169.254/32 in [ClassMetadata]) and fe80::/10.
 	ClassLinkLocal
+
+	// ClassCarrierNAT covers shared carrier-NAT space: 100.64.0.0/10
+	// (excluding 100.100.100.200/32 in [ClassMetadata]).
 	ClassCarrierNAT
+
+	// ClassMetadata covers cloud instance metadata endpoints:
+	// 169.254.169.254/32, 168.63.129.16/32, 100.100.100.200/32,
+	// 192.0.0.192/32, fd00:ec2::254/128, and fd20:ce::254/128.
 	ClassMetadata
+
+	// ClassTesting covers documentation and benchmarking prefixes:
+	// 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 198.18.0.0/15,
+	// 2001:db8::/32, 3fff::/20, and 2001:2::/48.
 	ClassTesting
+
+	// ClassReserved covers multicast, broadcast, and other reserved or
+	// special-purpose prefixes: 192.0.0.0/24 (excluding 192.0.0.9/32 and
+	// 192.0.0.10/32 in [ClassPublic] and 192.0.0.192/32 in [ClassMetadata]),
+	// 192.88.99.2/32, 224.0.0.0/4, 240.0.0.0/4, 255.255.255.255/32, ::/96
+	// (excluding ::/128 and ::1/128 in [ClassLoopback]), ::ffff:0:0:0/96,
+	// 64:ff9b:1::/48, 100::/64, 100:0:0:1::/64, 2001::/23 (excluding
+	// 2001:2::/48 in [ClassTesting] and the [ClassPublic] prefixes above),
+	// 5f00::/16, and ff00::/8.
 	ClassReserved
 )
 
@@ -169,9 +204,11 @@ func init() {
 	slices.SortStableFunc(ipv6Table, byLengthDescending)
 }
 
-// Classify reports which class addr belongs to. An address that matches none
-// of the classified prefixes is public. Classify returns Class(0) for an
-// invalid addr, including the zero Addr.
+// Classify reports which class addr belongs to. It ignores any IPv6 zone and
+// classifies IPv4-mapped (::ffff:0:0/96), NAT64 (64:ff9b::/96), and 6to4
+// (2002::/16) addresses by their embedded IPv4 address. An address that
+// matches none of the classified prefixes is public. Classify returns Class(0)
+// for an invalid addr, including the zero Addr.
 func Classify(addr netip.Addr) Class {
 	if !addr.IsValid() {
 		return Class(0)

@@ -154,17 +154,34 @@ base.Proxy = nil
 - The policy applies only to requests sent through the RoundTripper that
   `Wrap` returns. callscreen does not install itself on `http.DefaultTransport`
   or other global clients.
+- Address checks apply to whole classes and ignore the port. Permitting
+  `private`, for example from a target in `10.0.0.0/8`, allows direct
+  connections across every prefix in that class (including `10.0.0.0/8`,
+  `192.168.0.0/16`, and `fec0::/10`). Other non-public classes such as
+  `loopback` remain denied.
 - A request that the transport's `Proxy` function sends to a proxy receives
   the scheme check only. The policy does not check the proxy's address or the
   destination's address.
 - When a DNS name has records for both permitted and denied addresses, the
   dialer tries each address in order and can connect to a permitted one.
+- `Wrap` accepts only a non-nil `*http.Transport`. Apply `http.RoundTripper`
+  decorators such as `otelhttp.NewTransport` to the `http.RoundTripper`
+  returned by `Wrap`.
+- The `http.RoundTripper` returned by `Wrap` implements `CloseIdleConnections`
+  to close idle connections in its cloned pools.
+  `http.Client.CloseIdleConnections` calls it when it is the client's transport
+  or when a wrapping `RoundTripper` forwards the call. Calling
+  `CloseIdleConnections` on the original `*http.Transport` does not close
+  connections in the clones.
 - `Wrap` returns an error for a transport with `DialTLSContext` or `DialTLS`
   set, or for a transport with caller-supplied `TLSNextProto` handlers, such as
   one set up by `golang.org/x/net/http2.ConfigureTransport`. For HTTP/2, use
   net/http's built-in support: HTTP/2 is on for a transport without a custom
   dialer or TLS config, and a transport with one needs `ForceAttemptHTTP2` set
   to true or HTTP/2 in its `Protocols` field.
+- `Denial.Error` redacts URL passwords and query parameter values. The
+  `*url.Error` returned by `http.Client.Do` retains query parameter values in
+  `url.Error.URL`.
 
 The [package documentation](https://pkg.go.dev/github.com/containerd/callscreen)
 covers the full behavior.
