@@ -18,11 +18,15 @@ package callscreen
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"sync/atomic"
 )
 
 // requestState holds the proxy that RoundTrip chose for one request. RoundTrip
@@ -79,7 +83,10 @@ type roundTripper struct {
 
 // RoundTrip checks the scheme, selects a proxy, and passes the request to the
 // direct or the proxied transport. The direct transport's dialer checks the
-// destination. A request sent through a proxy receives no address check.
+// destination. For a direct request to a hostname target, RoundTrip also
+// records the peer address's class on the first HTTP response or checks the
+// peer address against the baseline. For a request sent through a proxy,
+// RoundTrip does not check the address or record the target's class.
 //
 // The caller's Proxy function runs once per request, here. The proxied
 // transport's Proxy function and dialer use its answer.
@@ -101,11 +108,126 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		proxyURL = u
 	}
 	if proxyURL == nil {
-		return rt.direct.RoundTrip(req)
+		isTargetHostname := rt.policy.targetID.name != "" &&
+			rt.policy.isTarget(toASCII(req.URL.Hostname()))
+		if !isTargetHostname {
+			return rt.direct.RoundTrip(req)
+		}
+		var (
+			gotConn atomic.Pointer[net.Conn]
+			done    atomic.Bool
+		)
+		defer done.Store(true)
+		trace := &httptrace.ClientTrace{
+			GetConn: func(string) {
+				if done.Load() {
+					return
+				}
+				if prev := gotConn.Swap(nil); prev != nil {
+					if tc := unwrapTargetConn(*prev); tc != nil {
+						if d := tc.denied.Load(); d != nil && tc.reported.CompareAndSwap(false, true) && rt.policy.onDenial != nil {
+							rt.policy.onDenial(req.Context(), d)
+						}
+					}
+				}
+			},
+			GotConn: func(info httptrace.GotConnInfo) {
+				if !done.Load() && info.Conn != nil {
+					c := info.Conn
+					gotConn.Store(&c)
+				}
+			},
+		}
+		outreq := req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+		resp, err := rt.direct.RoundTrip(outreq)
+		if err != nil {
+			var wd *writeDeniedError
+			if errors.As(err, &wd) {
+				return nil, rt.policy.decide(req.Context(), wd.denial)
+			}
+			var existing *Denial
+			if !errors.As(err, &existing) {
+				if p := gotConn.Load(); p != nil {
+					if tc := unwrapTargetConn(*p); tc != nil {
+						if d := tc.denied.Load(); d != nil {
+							return nil, rt.policy.decide(req.Context(), d)
+						}
+					}
+				}
+			}
+			return nil, err
+		}
+		if resp != nil && resp.Request == outreq {
+			resp.Request = req
+		}
+		var conn net.Conn
+		if p := gotConn.Load(); p != nil {
+			conn = *p
+		}
+		return rt.policy.finishTargetRequest(req.Context(), conn, resp)
 	}
 	// WithContext returns a shallow copy, so the caller's request is not modified.
 	outreq := req.WithContext(withState(req.Context(), &requestState{proxy: proxyURL}))
 	return rt.proxied.RoundTrip(outreq)
+}
+
+// finishTargetRequest records the peer address's class when the policy has a
+// baseline and the target does not have a recorded class. If the peer's class
+// is outside the permitted set, finishTargetRequest passes the denial to decide
+// and closes conn and resp.Body when decide enforces the denial. In report-only
+// mode, finishTargetRequest calls decide at most once per bypassed connection.
+func (p *Policy) finishTargetRequest(ctx context.Context, conn net.Conn, resp *http.Response) (*http.Response, error) {
+	if conn == nil {
+		return resp, nil
+	}
+	ap, ok := peerAddrPort(conn.RemoteAddr())
+	if !ok {
+		return resp, nil
+	}
+	class := Classify(ap.Addr())
+
+	p.mu.Lock()
+	if p.classes != 0 && p.recorded == 0 {
+		p.recorded = bit(class)
+	}
+	perm := p.classes | p.recorded
+	p.mu.Unlock()
+
+	if perm.has(class) {
+		return resp, nil
+	}
+	tc := unwrapTargetConn(conn)
+	if p.reportOnly && (tc == nil || !tc.reported.CompareAndSwap(false, true)) {
+		return resp, nil
+	}
+	denialAddr := ap.Addr()
+	if tc != nil && tc.dialAddr.IsValid() {
+		denialAddr = tc.dialAddr
+	}
+	denial := &Denial{
+		Addr:   denialAddr,
+		Port:   int(ap.Port()),
+		Class:  class,
+		Reason: ReasonClass,
+	}
+	if !p.reportOnly {
+		closeConn(conn)
+		_ = resp.Body.Close()
+	}
+	enforced := p.decide(ctx, denial)
+	if enforced == nil {
+		return resp, nil
+	}
+	return nil, enforced
+}
+
+// closeConn closes c, unwrapping a *tls.Conn first so closing does not block
+// on a TLS close_notify write.
+func closeConn(c net.Conn) {
+	if tc, ok := c.(*tls.Conn); ok {
+		c = tc.NetConn()
+	}
+	_ = c.Close()
 }
 
 // CloseIdleConnections closes the idle connections of both transports.

@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -407,28 +408,345 @@ func TestOnDenialNotCalledForAPermittedDestination(t *testing.T) {
 	}
 }
 
-// In report-only mode, a dial to the target adds the class of its first
-// attempted address to the baseline, so the address class rule permits the
-// address, and reports nothing.
-func TestReportOnlyAtTheTargetsFirstAttempt(t *testing.T) {
-	srv := newDNSServer(t, dnsScript{"registry.callscreen.test.": {{"10.0.0.1"}}})
+// In report-only mode, a failed request to the target leaves its class
+// unrecorded and reports nothing. The first response from the target adds its
+// address class to the baseline and reports nothing.
+func TestReportOnlyAtTheTargetsFirstConnection(t *testing.T) {
+	closedPort := closedLoopbackPort(t)
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, lastHopBody)
+	}))
+	t.Cleanup(httpSrv.Close)
+	srv := newDNSServer(t, dnsScript{"registry.callscreen.test.": {{"127.0.0.1"}}})
 	var rec denialRecorder
 	p := mustPolicy(t,
-		WithTarget("https://registry.callscreen.test."),
-		WithDialer(stopDialer(srv)),
+		WithTarget("http://registry.callscreen.test."),
+		WithDialer(&net.Dialer{Resolver: srv.resolver()}),
 		rec.option(),
 		ReportOnly(),
 	)
-	address := net.JoinHostPort("registry.callscreen.test.", "443")
-	desc := `dialContext("tcp", "` + address + `") whose first attempted address is 10.0.0.1 in report-only mode`
-
-	conn, err := p.dialContext(context.Background(), "tcp", address)
-
-	wantReachedDial(t, desc, conn, err)
-	rec.wantNone(t, desc)
-	if got, want := recordedClasses(p), bit(ClassPrivate); got != want {
-		t.Errorf("%s recorded %v, want %v", desc, classesOf(got), classesOf(want))
+	rt, err := p.Wrap(&http.Transport{})
+	if err != nil {
+		t.Fatalf("Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
 	}
+	failedTarget := "http://" + hostPort("registry.callscreen.test.", closedPort) + "/v2/"
+	failedDesc := "RoundTrip(GET " + failedTarget + ") on a closed port in report-only mode"
+	req, err := http.NewRequest("GET", failedTarget, nil)
+	if err != nil {
+		t.Fatalf(`http.NewRequest("GET", %q, nil) = _, %v, want a request`, failedTarget, err)
+	}
+
+	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatalf("%s returned a response, want none", failedDesc)
+	}
+	if err == nil {
+		t.Fatalf("%s = _, nil, want a connection error", failedDesc)
+	}
+	rec.wantNone(t, failedDesc)
+	if got := recordedClasses(p); got != 0 {
+		t.Fatalf("%s recorded %v, want nothing", failedDesc, classesOf(got))
+	}
+
+	openTarget := "http://" + hostPort("registry.callscreen.test.", serverPort(t, httpSrv)) + "/v2/"
+	openDesc := "RoundTrip(GET " + openTarget + ") on an open port in report-only mode"
+	req2, err := http.NewRequest("GET", openTarget, nil)
+	if err != nil {
+		t.Fatalf(`http.NewRequest("GET", %q, nil) = _, %v, want a request`, openTarget, err)
+	}
+
+	resp, err = rt.RoundTrip(req2)
+	if err != nil {
+		t.Fatalf("%s = _, %v, want a response", openDesc, err)
+	}
+	resp.Body.Close()
+	rec.wantNone(t, openDesc)
+	if got, want := recordedClasses(p), bit(ClassLoopback); got != want {
+		t.Errorf("%s recorded %v, want %v", openDesc, classesOf(got), classesOf(want))
+	}
+}
+
+func TestReportOnlyTargetAfterRecordingReportsOnce(t *testing.T) {
+	doGet := func(t *testing.T, rt http.RoundTripper, target, desc string) {
+		t.Helper()
+		req, err := http.NewRequest("GET", target, nil)
+		if err != nil {
+			t.Fatalf(`http.NewRequest("GET", %q, nil) = _, %v, want a request`, target, err)
+		}
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("%s = _, %v, want a response", desc, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+
+	t.Run("recorded before dial", func(t *testing.T) {
+		httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, lastHopBody)
+		}))
+		t.Cleanup(httpSrv.Close)
+		port := serverPort(t, httpSrv)
+		srv := newDNSServer(t, dnsScript{"registry.callscreen.test.": {{"127.0.0.1"}}})
+		var rec denialRecorder
+		p := mustPolicy(t,
+			WithTarget("http://registry.callscreen.test."),
+			WithDialer(&net.Dialer{Resolver: srv.resolver()}),
+			rec.option(),
+			ReportOnly(),
+		)
+		rt, err := p.Wrap(&http.Transport{})
+		if err != nil {
+			t.Fatalf("Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
+		}
+		recordTargetConnect(t, p, "10.0.0.1")
+		target := "http://" + hostPort("registry.callscreen.test.", port) + "/v2/"
+		desc := "RoundTrip(GET " + target + ") after recording private in report-only mode"
+
+		doGet(t, rt, target, desc)
+		doGet(t, rt, target, desc+" (reused connection)")
+
+		d := rec.only(t, desc)
+		if got, want := d.Reason, ReasonClass; got != want {
+			t.Errorf("%s OnDenial Reason = %v, want %v", desc, got, want)
+		}
+		if got, want := d.Addr, netip.MustParseAddr("127.0.0.1"); got != want {
+			t.Errorf("%s OnDenial Addr = %v, want %v", desc, got, want)
+		}
+		if got, want := d.Port, port; got != want {
+			t.Errorf("%s OnDenial Port = %d, want %d", desc, got, want)
+		}
+		if got, want := d.Class, ClassLoopback; got != want {
+			t.Errorf("%s OnDenial Class = %v, want %v", desc, got, want)
+		}
+	})
+
+	t.Run("recorded before unspecified dial", func(t *testing.T) {
+		skipUnlessConnectSupported(t, "tcp4", "127.0.0.1:0", "tcp4", "0.0.0.0")
+		var hits hitCounter
+		httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.hit()
+			io.WriteString(w, lastHopBody)
+		}))
+		t.Cleanup(httpSrv.Close)
+		port := serverPort(t, httpSrv)
+		srv := newDNSServer(t, dnsScript{"registry.callscreen.test.": {{"0.0.0.0"}}})
+		var rec denialRecorder
+		p := mustPolicy(t,
+			WithTarget("http://registry.callscreen.test."),
+			WithDialer(&net.Dialer{Resolver: srv.resolver()}),
+			rec.option(),
+			ReportOnly(),
+		)
+		rt, err := p.Wrap(&http.Transport{})
+		if err != nil {
+			t.Fatalf("Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
+		}
+		recordTargetConnect(t, p, "10.0.0.1")
+		target := "http://" + hostPort("registry.callscreen.test.", port) + "/v2/"
+		desc := "RoundTrip(GET " + target + ") resolving to 0.0.0.0 after recording private in report-only mode"
+
+		doGet(t, rt, target, desc)
+		doGet(t, rt, target, desc+" (reused connection)")
+		hits.wantHits(t, desc, "server", 2)
+
+		d := rec.only(t, desc)
+		if got, want := d.Reason, ReasonClass; got != want {
+			t.Errorf("%s OnDenial Reason = %v, want %v", desc, got, want)
+		}
+		if got, want := d.Addr, netip.MustParseAddr("0.0.0.0"); got != want {
+			t.Errorf("%s OnDenial Addr = %v, want %v", desc, got, want)
+		}
+		if got, want := d.Port, port; got != want {
+			t.Errorf("%s OnDenial Port = %d, want %d", desc, got, want)
+		}
+		if got, want := d.Class, ClassLoopback; got != want {
+			t.Errorf("%s OnDenial Class = %v, want %v", desc, got, want)
+		}
+	})
+
+	// Candidate 1 passes veto while recorded is empty, records ClassPrivate in
+	// ControlContext, and fails before connecting. Candidate 2 then runs veto
+	// with ClassPrivate recorded and connects.
+	for _, second := range []string{"127.0.0.1", "0.0.0.0"} {
+		t.Run("recorded between candidate attempts, second "+second, func(t *testing.T) {
+			if second == "0.0.0.0" {
+				skipUnlessConnectSupported(t, "tcp4", "127.0.0.1:0", "tcp4", "0.0.0.0")
+			}
+			var hits hitCounter
+			httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.hit()
+				io.WriteString(w, lastHopBody)
+			}))
+			t.Cleanup(httpSrv.Close)
+			port := serverPort(t, httpSrv)
+			srv := newDNSServer(t, dnsScript{
+				"registry.callscreen.test.": {{"127.0.0.1", second}},
+			})
+			var p *Policy
+			var rec denialRecorder
+			var calls int
+			d := &net.Dialer{
+				Resolver: srv.resolver(),
+				ControlContext: func(_ context.Context, _, _ string, _ syscall.RawConn) error {
+					calls++
+					if calls == 1 {
+						recordTargetConnect(t, p, "10.0.0.1")
+						return errStopDial
+					}
+					return nil
+				},
+			}
+			p = mustPolicy(t,
+				WithTarget("http://registry.callscreen.test."),
+				WithDialer(d),
+				rec.option(),
+				ReportOnly(),
+			)
+			rt, err := p.Wrap(&http.Transport{})
+			if err != nil {
+				t.Fatalf("Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
+			}
+			target := "http://" + hostPort("registry.callscreen.test.", port) + "/v2/"
+			desc := "RoundTrip(GET " + target + ") recording private between 127.0.0.1 and " + second + " in report-only mode"
+
+			doGet(t, rt, target, desc)
+			doGet(t, rt, target, desc+" (reused connection)")
+			hits.wantHits(t, desc, "server", 2)
+
+			denied := rec.only(t, desc)
+			if got, want := denied.Reason, ReasonClass; got != want {
+				t.Errorf("%s OnDenial Reason = %v, want %v", desc, got, want)
+			}
+			if got, want := denied.Addr, netip.MustParseAddr(second); got != want {
+				t.Errorf("%s OnDenial Addr = %v, want %v", desc, got, want)
+			}
+			if got, want := denied.Port, port; got != want {
+				t.Errorf("%s OnDenial Port = %d, want %d", desc, got, want)
+			}
+			if got, want := denied.Class, ClassLoopback; got != want {
+				t.Errorf("%s OnDenial Class = %v, want %v", desc, got, want)
+			}
+		})
+	}
+
+	// net.IP.String formats ::ffff:0.0.0.0 as "0.0.0.0" before net.Dialer
+	// calls ControlContext. This subtest calls controlContext and
+	// finishTargetRequest directly to exercise "::ffff:0.0.0.0".
+	t.Run("recorded between candidate attempts, second ::ffff:0.0.0.0", func(t *testing.T) {
+		ln := listen(t, "127.0.0.1:0")
+		port := ln.port(t)
+		var rec denialRecorder
+		p := mustPolicy(t,
+			WithTarget("https://registry.callscreen.test."),
+			rec.option(),
+			ReportOnly(),
+		)
+		ctx, td := withTargetDial(context.Background())
+		ctrl := p.controlContext()
+		if err := ctrl(ctx, "tcp4", hostPort("127.0.0.1", port), nil); err != nil {
+			t.Fatalf("candidate 1 controlContext = %v, want nil", err)
+		}
+		recordTargetConnect(t, p, "10.0.0.1")
+		if err := ctrl(ctx, "tcp6", hostPort("::ffff:0.0.0.0", port), nil); err != nil {
+			t.Fatalf("candidate 2 controlContext = %v, want nil", err)
+		}
+		rawConn, err := net.Dial("tcp4", hostPort("127.0.0.1", port))
+		if err != nil {
+			t.Fatalf("net.Dial(127.0.0.1:%d) = _, %v, want a connection", port, err)
+		}
+		defer rawConn.Close()
+		conn := rawConn
+		if ap, ok := peerAddrPort(rawConn.RemoteAddr()); ok {
+			p.mu.Lock()
+			attempt := td.attemptForPeer(ap.Addr())
+			p.mu.Unlock()
+			if attempt.bypassed {
+				conn = &targetConn{Conn: rawConn, dialAddr: attempt.addr}
+			}
+		}
+		resp, err := p.finishTargetRequest(ctx, conn, &http.Response{Body: http.NoBody})
+		if err != nil {
+			t.Fatalf("finishTargetRequest = _, %v, want a response", err)
+		}
+		resp.Body.Close()
+
+		desc := "target request with ::ffff:0.0.0.0 second candidate in report-only mode"
+		denied := rec.only(t, desc)
+		if got, want := denied.Addr, netip.MustParseAddr("::ffff:0.0.0.0"); got != want {
+			t.Errorf("%s OnDenial Addr = %v, want %v", desc, got, want)
+		}
+		if got, want := denied.Port, port; got != want {
+			t.Errorf("%s OnDenial Port = %d, want %d", desc, got, want)
+		}
+		if got, want := denied.Class, ClassLoopback; got != want {
+			t.Errorf("%s OnDenial Class = %v, want %v", desc, got, want)
+		}
+		if got, want := denied.Reason, ReasonClass; got != want {
+			t.Errorf("%s OnDenial Reason = %v, want %v", desc, got, want)
+		}
+	})
+
+	// With LocalAddr set to [::]:0, net.Dialer dials IPv4 targets on a tcp6
+	// socket.
+	t.Run("concurrent recording with IPv6 LocalAddr", func(t *testing.T) {
+		if !usableIPv6Loopback(t) {
+			t.Skip("no usable IPv6 loopback on this machine")
+		}
+		httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, lastHopBody)
+		}))
+		t.Cleanup(httpSrv.Close)
+		port := serverPort(t, httpSrv)
+		probeDialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv6unspecified}}
+		probeConn, err := probeDialer.Dial("tcp", hostPort("127.0.0.1", port))
+		if err != nil {
+			t.Skipf("dialing 127.0.0.1 from [::]:0 unsupported on this machine: %v", err)
+		}
+		probeConn.Close()
+
+		srv := newDNSServer(t, dnsScript{"registry.callscreen.test.": {{"127.0.0.1"}}})
+		var p *Policy
+		var rec denialRecorder
+		d := &net.Dialer{
+			Resolver:  srv.resolver(),
+			LocalAddr: &net.TCPAddr{IP: net.IPv6unspecified},
+			ControlContext: func(_ context.Context, _, _ string, _ syscall.RawConn) error {
+				recordTargetConnect(t, p, "10.0.0.1")
+				return nil
+			},
+		}
+		p = mustPolicy(t,
+			WithTarget("http://registry.callscreen.test."),
+			WithDialer(d),
+			rec.option(),
+			ReportOnly(),
+		)
+		rt, err := p.Wrap(&http.Transport{})
+		if err != nil {
+			t.Fatalf("Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
+		}
+		target := "http://" + hostPort("registry.callscreen.test.", port) + "/v2/"
+		desc := "RoundTrip(GET " + target + ") from LocalAddr [::]:0 after concurrent private recording in report-only mode"
+
+		doGet(t, rt, target, desc)
+		doGet(t, rt, target, desc+" (reused connection)")
+
+		denied := rec.only(t, desc)
+		if got, want := denied.Addr, netip.MustParseAddr("127.0.0.1"); got != want {
+			t.Errorf("%s OnDenial Addr = %v, want %v", desc, got, want)
+		}
+		if got, want := denied.Port, port; got != want {
+			t.Errorf("%s OnDenial Port = %d, want %d", desc, got, want)
+		}
+		if got, want := denied.Class, ClassLoopback; got != want {
+			t.Errorf("%s OnDenial Class = %v, want %v", desc, got, want)
+		}
+		if got, want := denied.Reason, ReasonClass; got != want {
+			t.Errorf("%s OnDenial Reason = %v, want %v", desc, got, want)
+		}
+	})
 }
 
 // New fails when OnDenial is given a nil callback.
@@ -476,8 +794,8 @@ func TestOnDenialPanicPropagates(t *testing.T) {
 }
 
 // The callback may acquire the policy's lock to read its state. In the target
-// case, the target has recorded loopback and its address is checked after
-// recordFirst, which uses the same lock to record the class.
+// case, veto acquires that lock to inspect the recorded class and record the
+// dial attempt before decide calls OnDenial.
 func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 	tests := []struct {
 		name string
@@ -518,7 +836,7 @@ func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 			}, tt.opts...)
 			p = mustPolicy(t, opts...)
 			if tt.recorded != "" {
-				p.recordFirst(netip.MustParseAddr(tt.recorded))
+				recordTargetConnect(t, p, tt.recorded)
 			}
 			address := net.JoinHostPort(strings.TrimSuffix(tt.host, "."), "443")
 			desc := `dialContext("tcp", "` + address + `") with an OnDenial that reads the policy, denied by ` + tt.name
@@ -548,6 +866,44 @@ func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("finishTargetRequest", func(t *testing.T) {
+		var p *Policy
+		read := make(chan classSet, 4)
+		p = mustPolicy(t,
+			WithTarget("https://host.callscreen.test."),
+			OnDenial(func(context.Context, *Denial) {
+				recordedClasses(p)
+				read <- p.permitted()
+			}),
+		)
+		recordTargetConnect(t, p, "127.0.0.1")
+		sc := newStubConn(netip.MustParseAddr("10.0.0.1"))
+		tc := &targetConn{Conn: sc, dialAddr: netip.MustParseAddr("10.0.0.1")}
+		desc := "finishTargetRequest with an OnDenial that reads the policy"
+		done := make(chan error, 1)
+
+		go func() {
+			resp, err := p.finishTargetRequest(context.Background(), tc, &http.Response{Body: http.NoBody})
+			if resp != nil {
+				resp.Body.Close()
+			}
+			done <- err
+		}()
+
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatalf("%s = a response, nil, want a denial", desc)
+			}
+			denial(t, desc, err)
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s did not return, want a denial", desc)
+		}
+		if len(read) == 0 {
+			t.Errorf("%s: the callback read the policy 0 times, want at least once", desc)
+		}
+	})
 }
 
 // reportCtxKey is the key of the context test's value.
@@ -665,11 +1021,11 @@ func TestReportOnlyOnAnAddressLiteralInDirectMode(t *testing.T) {
 	}
 }
 
-// Report-only mode lets a scheme violation reach the target's first connection
-// attempt, where the policy records the address's class. Enforcement stops the
-// request before it dials. The first attempted address's class is added to the
-// baseline, and the address class rule permits that address. Only the scheme
-// violation is reported.
+// Report-only mode lets a scheme violation reach the target's first HTTP
+// response, where the policy records the peer address's class. Enforcement
+// stops the request before it dials. The peer address's class of the first
+// response is added to the baseline, and the address class rule permits that
+// address. Only the scheme violation is reported.
 func TestReportOnlyRecordsTheTargetsClasses(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -696,24 +1052,30 @@ func TestReportOnlyRecordsTheTargetsClasses(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			port := serverPort(t, srv)
-			const host = "registry.callscreen.test."
+			const host = "registry.callscreen.test"
+			tlsDest := newTLSDestination(t, host, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, lastHopBody)
+			}))
 			var rec denialRecorder
 			// The policy records Loopback from the https target's first
-			// attempted address.
+			// HTTP response.
 			p := mustPolicy(t, reportOnlyOpts(tt.reportOnly,
 				WithTarget("https://"+host),
-				WithDialer(testResolver(t, dnsScript{host: {{"127.0.0.1"}}})),
+				WithDialer(testResolver(t, dnsScript{host + ".": {{"127.0.0.1"}}})),
 				rec.option(),
 			)...)
-			rt, err := p.Wrap(&http.Transport{})
+			base := &http.Transport{TLSClientConfig: tlsDest.transport(t).TLSClientConfig}
+			rt, err := p.Wrap(base)
 			if err != nil {
 				t.Fatalf("Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
 			}
+			client := &http.Client{Transport: rt}
 			target := "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/v2/"
 			desc := "client.Get(" + target + "), the target on the scheme refused by the baseline, " + tt.name
-			dialDesc := `dialContext("tcp", "` + host + ":" + strconv.Itoa(port) + `") after ` + desc
+			httpsTarget := "https://" + net.JoinHostPort(host, tlsDest.port(t)) + "/v2/"
+			followDesc := "client.Get(" + httpsTarget + ") after " + desc
 
-			resp, err := (&http.Client{Transport: rt}).Get(target)
+			resp, err := client.Get(target)
 
 			if err == nil {
 				resp.Body.Close()
@@ -730,19 +1092,19 @@ func TestReportOnlyRecordsTheTargetsClasses(t *testing.T) {
 				t.Errorf("%s recorded %v, want %v", desc, classesOf(got), classesOf(want))
 			}
 
-			// Enforcement stops the request before recording; the policy then
-			// records the target from this dial. Report-only mode has already
-			// recorded it.
-			conn, err := p.dialContext(context.Background(), "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+			// Enforcement stops the http request before recording; the policy
+			// then records the target from this https request. Report-only mode
+			// has already recorded it.
+			resp, err = client.Get(httpsTarget)
 
-			if conn != nil {
-				conn.Close()
+			if resp != nil {
+				resp.Body.Close()
 			}
 			if err != nil {
-				t.Fatalf("%s = _, %v, want a connection", dialDesc, err)
+				t.Fatalf("%s = _, %v, want a response", followDesc, err)
 			}
 			if got, want := recordedClasses(p), bit(ClassLoopback); got != want {
-				t.Errorf("%s recorded %v, want %v", dialDesc, classesOf(got), classesOf(want))
+				t.Errorf("%s recorded %v, want %v", followDesc, classesOf(got), classesOf(want))
 			}
 		})
 	}

@@ -21,8 +21,9 @@ The policy's baseline comes from the target URL passed to `WithTarget`.
 private, loopback, link-local, carrier NAT, metadata, testing, or reserved.
 The baseline permits public addresses and the target's address class. A
 target of `http://127.0.0.1:5000` permits public and loopback addresses. For a
-hostname target, the target's class is the class of the first address dialed
-for that hostname. Until that dial, the policy permits public addresses only.
+hostname target, the policy records the peer's address class on the first
+direct request to that hostname that receives an HTTP response. Until then, the
+policy permits only public addresses for other hosts.
 
 **Scheme.** An `https` target permits only `https` requests. An `http` target
 permits `http` and `https` requests. The policy denies every other scheme.

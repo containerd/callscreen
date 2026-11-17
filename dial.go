@@ -66,8 +66,9 @@ func WithDialer(d *net.Dialer) Option {
 // dialContext dials a direct request through the policy's dialer. It passes the
 // host to net.Dialer to preserve its RFC 6555 behavior. ControlContext checks
 // each candidate address immediately before connect, including an address
-// literal. A dial to the target has a context value that lets ControlContext
-// record the target's class.
+// literal. On a dial to an unrecorded hostname target, if veto bypassed the
+// pre-connect check, dialContext wraps the connection in a targetConn for
+// finishTargetRequest.
 //
 // An address that is not host:port, such as a Unix socket path, is an error.
 func (p *Policy) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
@@ -75,8 +76,9 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 	if err != nil {
 		return nil, fmt.Errorf("callscreen: DialContext: address %q is not host:port", address)
 	}
-	if p.isTarget(host) {
-		ctx = withTargetDial(ctx)
+	var td *targetDial
+	if p.targetID.name != "" && p.isTarget(host) && !p.isRecorded() {
+		ctx, td = withTargetDial(ctx)
 	}
 	d := p.dialer
 	if d == nil {
@@ -84,7 +86,43 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 		// every address.
 		d = &net.Dialer{ControlContext: p.controlContext()}
 	}
-	return d.DialContext(ctx, network, address)
+	conn, err := d.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	if td != nil {
+		if ap, ok := peerAddrPort(conn.RemoteAddr()); ok {
+			p.mu.Lock()
+			attempt := td.attemptForPeer(ap.Addr())
+			p.mu.Unlock()
+			if attempt.bypassed {
+				return &targetConn{
+					Conn:     conn,
+					policy:   p,
+					dialAddr: attempt.addr,
+					peerAddr: ap.Addr(),
+					port:     int(ap.Port()),
+					class:    Classify(ap.Addr()),
+				}, nil
+			}
+		}
+	}
+	return conn, nil
+}
+
+// peerAddrPort extracts an IP address and port from a connected peer's net.Addr.
+func peerAddrPort(addr net.Addr) (netip.AddrPort, bool) {
+	if addr == nil {
+		return netip.AddrPort{}, false
+	}
+	if ap, err := netip.ParseAddrPort(addr.String()); err == nil {
+		return ap, true
+	}
+	if p, ok := addr.(interface{ AddrPort() netip.AddrPort }); ok {
+		ap := p.AddrPort()
+		return ap, ap.IsValid()
+	}
+	return netip.AddrPort{}, false
 }
 
 // controlContext returns a hook that checks the address before calling the
@@ -112,19 +150,28 @@ func (p *Policy) controlContext() func(context.Context, string, string, syscall.
 }
 
 // veto returns the denial for a candidate address, or nil if it is permitted.
-// It checks the address immediately before connect. On a dial to the target,
-// it first records the address's class if the target has no recorded class. It
-// calls check to apply the address class rule.
-//
-// It returns nil for an address that is not an IP address and port.
+// It returns nil for an address that is not an IP address and port. On a target
+// dial, veto permits the candidate when the policy has a baseline and the
+// target does not have a recorded class. net.Dialer can then try each resolved
+// address until one connects.
 func (p *Policy) veto(ctx context.Context, address string) *Denial {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
 		return nil
 	}
-	if isTargetDial(ctx) {
-		p.recordFirst(ap.Addr())
+	addr := ap.Addr()
+	if td := targetDialFromContext(ctx); td != nil {
+		bypass := func() bool {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			bypass := p.classes != 0 && p.recorded == 0
+			td.recordAttempt(addr, bypass)
+			return bypass
+		}()
+		if bypass {
+			return nil
+		}
 	}
 	// The dialer receives an address. This check omits the URL scheme.
-	return p.check(nil, ap.Addr(), int(ap.Port()))
+	return p.check(nil, addr, int(ap.Port()))
 }
