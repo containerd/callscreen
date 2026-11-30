@@ -30,8 +30,9 @@ import (
 	"github.com/containerd/callscreen"
 )
 
-// The policy's target is https://registry.example.com. Until the registry
-// resolves, the policy permits only public addresses.
+// The policy's target is https://registry.example.com. Until a direct request
+// to the registry receives an HTTP response, the policy permits only public
+// addresses for other hosts.
 func Example() {
 	p, err := callscreen.New(callscreen.WithTarget("https://registry.example.com"))
 	if err != nil {

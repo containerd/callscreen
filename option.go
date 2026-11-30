@@ -40,7 +40,8 @@ type config struct {
 // "http://127.0.0.1:5000". The port does not affect the policy.
 //
 // The target host adds an address class to the baseline. An address literal
-// adds its class. A hostname adds the class of the first address dialed for it.
+// adds its class. A hostname adds the peer's address class on the first direct
+// request to it that receives an HTTP response.
 //
 // A policy accepts one target.
 func WithTarget(rawURL string) Option {

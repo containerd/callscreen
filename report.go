@@ -47,10 +47,13 @@ func ReportOnly() Option {
 // dial attempts. A failed dial may coexist with a successful request if the
 // transport uses another connection.
 //
-// A direct dial reports each refused address that the dialer attempts. Reusing
-// a pooled connection skips those address checks. A request sent through a
-// proxy receives no address check, so only a scheme violation is reported for
-// it. The scheme check runs for every request.
+// A direct dial reports each refused address that the dialer attempts. When a
+// direct dial to a hostname target bypasses the pre-connect check and another
+// request records a different class first, the RoundTripper reports a class
+// violation when a write is rejected or when the response returns. Reusing a
+// pooled connection skips those address checks. For a request sent through a
+// proxy, the policy does not check the address, so only a scheme violation is
+// reported. The scheme check runs for every request.
 //
 // The callback receives the request context above the transport and the dial
 // context in the dialer. Both preserve request context values. net/http
@@ -59,9 +62,10 @@ func ReportOnly() Option {
 // still apply.
 //
 // fn runs synchronously on the goroutine performing the check. The policy
-// does not hold a lock during the call. fn may read it or make another request.
-// A panic propagates. When the callback runs on a net/http dial goroutine, an
-// unrecovered panic terminates the process.
+// does not hold a lock during the call. fn is intended for logging or metrics
+// and should not block or make network requests. A panic propagates. When the
+// callback runs on a net/http dial goroutine, an unrecovered panic terminates
+// the process.
 func OnDenial(fn func(context.Context, *Denial)) Option {
 	return func(c *config) error {
 		if fn == nil {

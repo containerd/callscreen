@@ -52,17 +52,17 @@ type Policy struct {
 	// target is the caller-supplied target URL. Its scheme sets scheme.
 	target *url.URL
 
-	// targetID identifies dials to the target.
+	// targetID identifies requests and dials to the target.
 	targetID targetID
 
-	// mu guards recorded.
+	// mu guards recorded and targetDial.attempts.
 	mu sync.Mutex
 
 	// recorded contains the derived classes of the target. For an
 	// address-literal target, New sets it from the class of the address. For a
-	// hostname target, it is set from the class computed for the first address
-	// dialed for the target, and it is empty until then. The permitted set is
-	// classes plus recorded.
+	// hostname target, it is set from the peer's address class on the first
+	// direct request to the target that receives an HTTP response, and it is
+	// empty until then. The permitted set is classes plus recorded.
 	recorded classSet
 
 	// dialer is a non-nil copy of the configured dialer. The caller's

@@ -48,6 +48,11 @@
 //	testing          Y    .     .     .      .     .     Y     .
 //	reserved         Y    .     .     .      .     .     .     Y
 //
+// Address checks apply to whole classes and ignore the port. Permitting
+// [ClassPrivate] allows connections across every prefix in that class, such as
+// 10.0.0.0/8 and 192.168.0.0/16. Other non-public classes such as
+// [ClassLoopback] remain denied.
+//
 // [Classify] reports an address's [Class].
 //
 // # Scheme
@@ -66,8 +71,11 @@
 //
 // The RoundTripper checks the scheme on every request, including redirect
 // hops. For a direct request, the policy checks the destination address when
-// the dialer opens a new connection. A request sent through a proxy receives
-// only the scheme check.
+// the dialer opens a new connection. For a direct request to a hostname
+// target, the RoundTripper also checks the peer address when the transport
+// returns an HTTP response. That check records the target's class or denies a
+// concurrent request whose class is outside the baseline. A request sent
+// through a proxy receives only the scheme check.
 //
 // The policy's ControlContext hook checks each address [net.Dialer] attempts,
 // immediately before connect. The dialer does not connect to an address the
@@ -78,18 +86,24 @@
 //
 // Report-only mode reports a refused address and connects to it.
 //
-// # The target's first attempt
+// # The target's first response
 //
 // The baseline includes the classes recorded for the target. [New] records an
-// address-literal target's class. For a hostname target, the policy records one
-// class: the class of the first address dialed for the target. Because the
-// recorded class is added to the baseline, the address class rule permits that
-// address. If a dial to the target fails before it attempts an address, such as
-// when the name lookup fails, the policy records the target's class from the
-// next dial to the target that attempts an address.
+// address-literal target's class. For a hostname target, the policy records
+// one class: the peer's address class on the first direct request to the
+// target that receives an HTTP response.
 //
-// Later attempts are checked against the baseline, which then includes the
-// recorded class.
+// While the target does not have a recorded class, candidate addresses for the
+// target pass the check before connect so [net.Dialer] can try each resolved
+// address. Failed name lookups, failed connection attempts, TLS handshake or
+// certificate failures, HTTP response errors, and proxied requests leave the
+// target's class unrecorded. If a concurrent request to the target records
+// another class first, enforcing mode rejects further writes on the bypassed
+// connection, and the policy checks the peer address against the baseline when
+// the response returns, closing the connection and response body when the
+// denial is enforced.
+//
+// Later attempts are checked against the baseline before connect.
 //
 // Target matching ignores the port. Hostnames are compared after ASCII
 // lowercasing and removal of one trailing dot. An internationalized target name
@@ -118,6 +132,11 @@
 // requests and one for proxied requests, and installs policy checks on both.
 // It preserves the caller's TLS configuration, timeouts, and HTTP/2
 // settings. Requests must use the returned RoundTripper to receive the checks.
+// The returned [http.RoundTripper] implements CloseIdleConnections to close
+// idle connections in both cloned pools. [http.Client.CloseIdleConnections]
+// calls it when it is the client's transport or when a wrapping RoundTripper
+// forwards the call. Calling CloseIdleConnections on the original
+// [http.Transport] does not close connections in the clones.
 //
 // http.Transport.Clone runs HTTP/2 initialization on the original transport
 // (see Transport.Clone in net/http). On eligible transports this can populate
@@ -134,11 +153,15 @@
 //
 // Wrap returns an error for:
 //
-//   - A value other than a non-nil [*http.Transport].
+//   - A value other than a non-nil [*http.Transport]. [http.RoundTripper]
+//     decorators such as tracing or metrics wrappers must wrap the
+//     [http.RoundTripper] returned by [Policy.Wrap].
 //   - A transport with DialTLSContext or DialTLS. These functions bypass the
 //     DialContext used for address checks.
 //   - A transport with DialContext or Dial unless [WithDialer] supplies its
 //     dialer settings. Those settings cannot be recovered from a function value.
+//     [http.DefaultTransport] and its clones have DialContext set and require
+//     [WithDialer].
 //   - A transport with caller-supplied TLSNextProto handlers, such as one
 //     configured by [golang.org/x/net/http2.ConfigureTransport]. Those
 //     handlers' connection pools can include connections established outside
@@ -152,12 +175,14 @@
 // # Denials
 //
 // The policy returns a [*Denial] when it blocks a request or dial. A denial
-// from the check before connect is wrapped in a [*net.OpError]. [errors.As]
-// extracts it through that error and the [*url.Error] returned by
-// [http.Client.Do], and errors.Is(err, [ErrDenied]) identifies a denial.
-// [Denial.Reason] identifies the rule the destination violated. An address
-// denial includes the address, class, and port. A scheme denial includes the
-// URL.
+// from the dialer is wrapped in a [*net.OpError]. A denial from the
+// RoundTripper is returned directly. [errors.As] extracts it through
+// [*net.OpError] and the [*url.Error] returned by [http.Client.Do], and
+// errors.Is(err, [ErrDenied]) identifies a denial. [Denial.Reason] identifies
+// the rule the destination violated. An address denial includes the address,
+// class, and port. A scheme denial includes the URL. [Denial.Error] redacts
+// URL passwords and query parameter values. The [*url.Error] returned by
+// [http.Client.Do] retains query parameter values in [url.Error.URL].
 //
 // A denied dial can coincide with an idle connection becoming available.
 // http.Transport may complete the request on that connection and discard the

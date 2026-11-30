@@ -66,6 +66,8 @@ func TestClassify(t *testing.T) {
 		{"fc00::1", ClassPrivate},
 		{"fd12:3456:789a::1", ClassPrivate},
 		{"fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", ClassPrivate},
+		{"fec0::1", ClassPrivate},
+		{"feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", ClassPrivate},
 		// These addresses fall just outside the private prefixes.
 		{"9.255.255.255", ClassPublic},
 		{"11.0.0.1", ClassPublic},
@@ -74,6 +76,7 @@ func TestClassify(t *testing.T) {
 		{"192.167.255.255", ClassPublic},
 		{"192.169.0.1", ClassPublic},
 		{"fbff:ffff::1", ClassPublic},
+		{"fe00::1", ClassPublic},
 
 		{"127.0.0.1", ClassLoopback},
 		{"127.255.255.254", ClassLoopback},
@@ -86,7 +89,7 @@ func TestClassify(t *testing.T) {
 		{"169.254.255.255", ClassLinkLocal},
 		{"fe80::1", ClassLinkLocal},
 		{"febf:ffff::1", ClassLinkLocal},
-		{"fec0::1", ClassPublic}, // outside fe80::/10
+		{"fe7f:ffff::1", ClassPublic}, // outside fe80::/10
 
 		{"100.64.0.1", ClassCarrierNAT},
 		{"100.127.255.255", ClassCarrierNAT},
@@ -136,7 +139,22 @@ func TestClassify(t *testing.T) {
 		{"100:0:0:1::1", ClassReserved},
 		{"5f00::1", ClassReserved},
 		{"64:ff9b:1::1", ClassReserved}, // local-use translation, not NAT64
-		{"2001:200::1", ClassPublic},    // outside 2001::/23
+		{"::2", ClassReserved},
+		{"::127.0.0.1", ClassReserved},
+		{"::10.0.0.1", ClassReserved},
+		{"::169.254.169.254", ClassReserved},
+		{"::8.8.8.8", ClassReserved},
+		{"::ffff:ffff", ClassReserved},
+		{"::ffff:0:0:0", ClassReserved},
+		{"::ffff:0:127.0.0.1", ClassReserved},
+		{"::ffff:0:10.0.0.1", ClassReserved},
+		{"::ffff:0:169.254.169.254", ClassReserved},
+		{"::ffff:0:8.8.8.8", ClassReserved},
+		{"::ffff:0:ffff:ffff", ClassReserved},
+		{"2001:200::1", ClassPublic},           // outside 2001::/23
+		{"::1:0:0", ClassPublic},               // outside ::/96
+		{"::fffe:ffff:ffff:ffff", ClassPublic}, // outside ::ffff:0:0:0/96
+		{"::ffff:1:0:0", ClassPublic},          // outside ::ffff:0:0:0/96
 
 		// These public prefixes are within larger reserved prefixes.
 		{"192.0.0.9", ClassPublic},
