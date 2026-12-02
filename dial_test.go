@@ -371,8 +371,11 @@ func TestVetoPermitsEachFormOfPermittedAddress(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := mustPolicy(t, WithTarget(tt.target))
 
-			got := p.veto(context.Background(), tt.address)
+			got, err := p.veto(context.Background(), tt.address)
 
+			if err != nil {
+				t.Fatalf("veto(%q) = _, %v, want nil error", tt.address, err)
+			}
 			if got != nil {
 				t.Errorf("veto(%q) = %v, want nil", tt.address, got)
 			}
@@ -381,26 +384,57 @@ func TestVetoPermitsEachFormOfPermittedAddress(t *testing.T) {
 }
 
 // veto refuses the private address 10.1.2.3 under the address class rule when
-// the target is 127.0.0.1, in both its dotted quad and NAT64 forms.
+// the target is 127.0.0.1, in both its dotted quad and NAT64 forms, and refuses
+// a zoned IPv4 metadata address under ClassMetadata.
 func TestVetoDeniesEachFormOfRefusedAddress(t *testing.T) {
 	p := mustPolicy(t, WithTarget("https://127.0.0.1"))
 	tests := []struct {
 		name       string
 		address    string
 		wantReason Reason
+		wantClass  Class
+		wantAddr   netip.Addr
 	}{
-		{name: "another class, dotted quad", address: "10.1.2.3:443", wantReason: ReasonClass},
-		{name: "another class, NAT64", address: "[64:ff9b::a01:203]:443", wantReason: ReasonClass},
+		{
+			name:       "another class, dotted quad",
+			address:    "10.1.2.3:443",
+			wantReason: ReasonClass,
+			wantClass:  ClassPrivate,
+			wantAddr:   netip.MustParseAddr("10.1.2.3"),
+		},
+		{
+			name:       "another class, NAT64",
+			address:    "[64:ff9b::a01:203]:443",
+			wantReason: ReasonClass,
+			wantClass:  ClassPrivate,
+			wantAddr:   netip.MustParseAddr("64:ff9b::a01:203"),
+		},
+		{
+			name:       "zoned IPv4 metadata",
+			address:    "169.254.169.254%x:80",
+			wantReason: ReasonClass,
+			wantClass:  ClassMetadata,
+			wantAddr:   netip.MustParseAddr("169.254.169.254"),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := p.veto(context.Background(), tt.address)
+			got, err := p.veto(context.Background(), tt.address)
 
+			if err != nil {
+				t.Fatalf("veto(%q) = _, %v, want nil error", tt.address, err)
+			}
 			if got == nil {
 				t.Fatalf("veto(%q) = nil, want a denial with Reason %v", tt.address, tt.wantReason)
 			}
 			if got.Reason != tt.wantReason {
 				t.Errorf("veto(%q) denial Reason = %v, want %v", tt.address, got.Reason, tt.wantReason)
+			}
+			if got.Class != tt.wantClass {
+				t.Errorf("veto(%q) denial Class = %v, want %v", tt.address, got.Class, tt.wantClass)
+			}
+			if got.Addr != tt.wantAddr {
+				t.Errorf("veto(%q) denial Addr = %v, want %v", tt.address, got.Addr, tt.wantAddr)
 			}
 		})
 	}
@@ -620,5 +654,262 @@ func TestDialContextRefusesAnAddressThatIsNotHostPort(t *testing.T) {
 	}
 	if got := rec.seen(); len(got) != 0 {
 		t.Errorf("%s: the dialer's hook saw %q, want no dial", desc, got)
+	}
+}
+
+// dialContext rejects addresses with an empty host (such as ":5000") before
+// calling net.Dialer, in both enforcing and report-only modes.
+func TestDialContextRejectsEmptyHost(t *testing.T) {
+	tests := []struct {
+		name       string
+		reportOnly bool
+	}{
+		{name: "enforcing", reportOnly: false},
+		{name: "report-only", reportOnly: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln := listen(t, "127.0.0.1:0")
+			address := ":" + strconv.Itoa(ln.port(t))
+			var denialRec denialRecorder
+			var hookRec hookRecorder
+			d := &net.Dialer{
+				ControlContext: func(_ context.Context, network, addr string, _ syscall.RawConn) error {
+					hookRec.record(network, addr)
+					return nil
+				},
+			}
+			p := mustPolicy(t, reportOnlyOpts(tt.reportOnly, WithTarget("https://127.0.0.1"), WithDialer(d), denialRec.option())...)
+			desc := describeDial(address)
+
+			conn, err := p.dialContext(context.Background(), "tcp", address)
+
+			if conn != nil {
+				conn.Close()
+				t.Fatalf("%s returned a connection, want none", desc)
+			}
+			if err == nil {
+				t.Fatalf("%s = _, nil, want an error", desc)
+			}
+			want := fmt.Sprintf("callscreen: DialContext: address %q is not host:port", address)
+			if err.Error() != want {
+				t.Errorf("%s = _, %q, want %q", desc, err, want)
+			}
+			var den *Denial
+			if errors.As(err, &den) {
+				t.Errorf("%s = _, %v (*Denial), want non-Denial error", desc, err)
+			}
+			denialRec.wantNone(t, desc)
+			if got := hookRec.seen(); len(got) != 0 {
+				t.Errorf("%s: dialer hook saw %q, want no dial", desc, got)
+			}
+			if got := ln.accepted(t); len(got) != 0 {
+				t.Errorf("%s: listener accepted %q, want none", desc, got)
+			}
+		})
+	}
+}
+
+// controlContext classifies a zoned dotted-quad IPv4 address (produced by
+// net.TCPAddr.String for a zoned IPv4-mapped IPv6 literal) by its IPv4 address.
+func TestControlContextZonedIPv4(t *testing.T) {
+	const address = "169.254.169.254%x:80"
+	tests := []struct {
+		name       string
+		reportOnly bool
+	}{
+		{name: "enforcing", reportOnly: false},
+		{name: "report-only", reportOnly: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var denialRec denialRecorder
+			var hookRec hookRecorder
+			d := &net.Dialer{
+				ControlContext: func(_ context.Context, network, addr string, _ syscall.RawConn) error {
+					hookRec.record(network, addr)
+					return nil
+				},
+			}
+			opts := reportOnlyOpts(tt.reportOnly, WithTarget("https://93.184.216.34"), WithDialer(d), denialRec.option())
+			p := mustPolicy(t, opts...)
+			ctrl := p.controlContext()
+
+			err := ctrl(context.Background(), "tcp4", address, nil)
+
+			if tt.reportOnly {
+				if err != nil {
+					t.Fatalf("controlContext(%q) = %v, want nil in report-only mode", address, err)
+				}
+				if got, want := hookRec.seen(), []string{"tcp4 " + address}; !slices.Equal(got, want) {
+					t.Errorf("controlContext(%q) called caller hook with %q, want %q", address, got, want)
+				}
+			} else {
+				got := denial(t, fmt.Sprintf("controlContext(%q)", address), err)
+				if got.Class != ClassMetadata {
+					t.Errorf("denial Class = %v, want %v", got.Class, ClassMetadata)
+				}
+				if got.Addr != netip.MustParseAddr("169.254.169.254") {
+					t.Errorf("denial Addr = %v, want 169.254.169.254", got.Addr)
+				}
+				if got.Port != 80 {
+					t.Errorf("denial Port = %d, want 80", got.Port)
+				}
+				if got := hookRec.seen(); len(got) != 0 {
+					t.Errorf("controlContext(%q) called caller hook with %q, want none", address, got)
+				}
+			}
+			rep := denialRec.only(t, fmt.Sprintf("controlContext(%q)", address))
+			if rep.Class != ClassMetadata {
+				t.Errorf("OnDenial Class = %v, want %v", rep.Class, ClassMetadata)
+			}
+			if rep.Addr != netip.MustParseAddr("169.254.169.254") {
+				t.Errorf("OnDenial Addr = %v, want 169.254.169.254", rep.Addr)
+			}
+			if rep.Port != 80 {
+				t.Errorf("OnDenial Port = %d, want 80", rep.Port)
+			}
+			if rep.Reason != ReasonClass {
+				t.Errorf("OnDenial Reason = %v, want %v", rep.Reason, ReasonClass)
+			}
+		})
+	}
+}
+
+// controlContext fails closed when the address is not a valid IP address and
+// port, without calling OnDenial or the caller's control hooks, even in
+// report-only mode.
+func TestControlContextRejectsInvalidAddresses(t *testing.T) {
+	invalid := []string{
+		"not-an-ip:80",
+		":80",
+		"invalid",
+		"169.254.169.254%:80",
+		"[fe80::1%]:80",
+		"169.254.169.254%x:99999",
+	}
+	modes := []struct {
+		name       string
+		reportOnly bool
+	}{
+		{name: "enforcing", reportOnly: false},
+		{name: "report-only", reportOnly: true},
+	}
+	for _, mode := range modes {
+		for _, address := range invalid {
+			t.Run(mode.name+"/"+address, func(t *testing.T) {
+				var denialRec denialRecorder
+				var hookRec hookRecorder
+				d := &net.Dialer{
+					ControlContext: func(_ context.Context, network, addr string, _ syscall.RawConn) error {
+						hookRec.record(network, addr)
+						return nil
+					},
+				}
+				opts := reportOnlyOpts(mode.reportOnly, WithTarget("https://93.184.216.34"), WithDialer(d), denialRec.option())
+				p := mustPolicy(t, opts...)
+
+				if _, vetoErr := p.veto(context.Background(), address); vetoErr == nil {
+					t.Errorf("veto(%q) = _, nil, want an error", address)
+				}
+
+				err := p.controlContext()(context.Background(), "tcp", address, nil)
+				if err == nil {
+					t.Fatalf("controlContext(%q) = nil, want an error", address)
+				}
+				var dErr *Denial
+				if errors.As(err, &dErr) {
+					t.Errorf("controlContext(%q) = %v (*Denial), want non-Denial error", address, err)
+				}
+				denialRec.wantNone(t, fmt.Sprintf("controlContext(%q)", address))
+				if got := hookRec.seen(); len(got) != 0 {
+					t.Errorf("controlContext(%q) called caller hook with %q, want none", address, got)
+				}
+			})
+		}
+	}
+}
+
+// peerAddrPort extracts valid AddrPort values from zoned IPv4 and IPv4-mapped
+// *net.TCPAddr values.
+func TestPeerAddrPort(t *testing.T) {
+	tests := []struct {
+		name     string
+		addr     net.Addr
+		wantOK   bool
+		wantAddr netip.Addr
+		wantPort uint16
+	}{
+		{
+			name:     "zoned IPv4-mapped TCPAddr",
+			addr:     &net.TCPAddr{IP: net.ParseIP("::ffff:127.0.0.1"), Port: 80, Zone: "x"},
+			wantOK:   true,
+			wantAddr: netip.MustParseAddr("::ffff:127.0.0.1%x"),
+			wantPort: 80,
+		},
+		{
+			name:     "zoned 4-byte IPv4 TCPAddr",
+			addr:     &net.TCPAddr{IP: net.IP{127, 0, 0, 1}, Port: 8080, Zone: "x"},
+			wantOK:   true,
+			wantAddr: netip.MustParseAddr("127.0.0.1"),
+			wantPort: 8080,
+		},
+		{
+			name:   "nil addr",
+			addr:   nil,
+			wantOK: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ap, ok := peerAddrPort(tt.addr)
+			if ok != tt.wantOK {
+				t.Fatalf("peerAddrPort(%v) ok = %v, want %v", tt.addr, ok, tt.wantOK)
+			}
+			if !ok {
+				return
+			}
+			if ap.Addr() != tt.wantAddr {
+				t.Errorf("peerAddrPort(%v) Addr = %v, want %v", tt.addr, ap.Addr(), tt.wantAddr)
+			}
+			if ap.Port() != tt.wantPort {
+				t.Errorf("peerAddrPort(%v) Port = %d, want %d", tt.addr, ap.Port(), tt.wantPort)
+			}
+		})
+	}
+}
+
+// A dial to a zoned IPv4-mapped loopback literal is blocked by ControlContext
+// before connecting to the listener.
+func TestDialContextDeniesZonedIPv4MappedLiteral(t *testing.T) {
+	ln := listen(t, "127.0.0.1:0")
+	port := ln.port(t)
+	var rec denialRecorder
+	p := mustPolicy(t, WithTarget("https://registry.example.com"), rec.option())
+	address := hostPort("::ffff:127.0.0.1%x", port)
+	desc := describeDial(address)
+
+	conn, err := p.dialContext(context.Background(), "tcp", address)
+
+	if conn != nil {
+		conn.Close()
+		t.Fatalf("%s returned a connection, want none", desc)
+	}
+	d := denial(t, desc, err)
+	if got, want := d.Class, ClassLoopback; got != want {
+		t.Errorf("%s denial Class = %v, want %v", desc, got, want)
+	}
+	if got, want := d.Addr, netip.MustParseAddr("127.0.0.1"); got != want {
+		t.Errorf("%s denial Addr = %v, want %v", desc, got, want)
+	}
+	if got, want := d.Port, port; got != want {
+		t.Errorf("%s denial Port = %d, want %d", desc, got, want)
+	}
+	rep := rec.only(t, desc)
+	if rep.Class != ClassLoopback || rep.Addr != netip.MustParseAddr("127.0.0.1") || rep.Port != port {
+		t.Errorf("%s OnDenial = %+v, want Loopback 127.0.0.1:%d", desc, rep, port)
+	}
+	if got := ln.accepted(t); len(got) != 0 {
+		t.Errorf("%s: listener accepted %q, want none", desc, got)
 	}
 }

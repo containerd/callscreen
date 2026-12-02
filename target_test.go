@@ -2087,9 +2087,9 @@ func TestPolicyTargetCanceledInitialDialIdleConnDenied(t *testing.T) {
 				WithDialer(d),
 				rec.option(),
 			)
-			rt, err := p.Wrap(&http.Transport{})
+			rt, err := p.Wrap(&http.Transport{MaxConnsPerHost: 1})
 			if err != nil {
-				t.Fatalf("Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
+				t.Fatalf("Wrap(&http.Transport{MaxConnsPerHost: 1}) = _, %v, want a RoundTripper", err)
 			}
 			target := "http://" + hostPort("registry.callscreen.test.", port) + "/v2/"
 
@@ -2120,47 +2120,35 @@ func TestPolicyTargetCanceledInitialDialIdleConnDenied(t *testing.T) {
 			<-accepted
 			recordTargetConnect(t, p, "10.0.0.1")
 
-			// Poll until net/http's dialConnFor goroutine places the canceled
-			// dial's connection into the idle pool and RoundTrip reuses it.
+			// MaxConnsPerHost: 1 prevents net/http from starting a competing
+			// dial while req1's canceled dial finishes placing its bypassed
+			// connection into the idle pool. req2 then reuses that connection.
 			const wantCtxVal = "follow-up-request"
 			desc := "RoundTrip(" + method + " " + target + ") on idle bypassed conn"
-			deadline := time.Now().Add(2 * time.Second)
-			var resp *http.Response
-			for {
-				rec.mu.Lock()
-				rec.denials = nil
-				rec.contexts = nil
-				rec.mu.Unlock()
-
-				var reused atomic.Bool
-				reqCtx := context.WithValue(context.Background(), reportCtxKey{}, wantCtxVal)
-				traceCtx := httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{
-					GotConn: func(info httptrace.GotConnInfo) {
-						if info.Reused {
-							reused.Store(true)
-						}
-					},
-				})
-				var body io.Reader
-				if method == "POST" {
-					body = io.NopCloser(strings.NewReader("payload"))
-				}
-				req2, reqErr := http.NewRequestWithContext(traceCtx, method, target, body)
-				if reqErr != nil {
-					t.Fatalf("http.NewRequestWithContext(%q, %q) = _, %v, want a request", method, target, reqErr)
-				}
-				resp, err = rt.RoundTrip(req2)
-				if resp != nil {
-					resp.Body.Close()
-					t.Fatalf("RoundTrip(%s %s) returned a response, want a denial", method, target)
-				}
-				if reused.Load() {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("%s did not observe the idle bypassed connection within 2s", desc)
-				}
-				time.Sleep(time.Millisecond)
+			var reused atomic.Bool
+			reqCtx := context.WithValue(context.Background(), reportCtxKey{}, wantCtxVal)
+			traceCtx := httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{
+				GotConn: func(info httptrace.GotConnInfo) {
+					if info.Reused {
+						reused.Store(true)
+					}
+				},
+			})
+			var body io.Reader
+			if method == "POST" {
+				body = io.NopCloser(strings.NewReader("payload"))
+			}
+			req2, err := http.NewRequestWithContext(traceCtx, method, target, body)
+			if err != nil {
+				t.Fatalf("http.NewRequestWithContext(%q, %q) = _, %v, want a request", method, target, err)
+			}
+			resp, err := rt.RoundTrip(req2)
+			if resp != nil {
+				resp.Body.Close()
+				t.Fatalf("RoundTrip(%s %s) returned a response, want a denial", method, target)
+			}
+			if !reused.Load() {
+				t.Fatalf("%s: GotConn.Reused = false, want true", desc)
 			}
 
 			d2 := denial(t, desc, err)

@@ -92,17 +92,27 @@ type roundTripper struct {
 // transport's Proxy function and dialer use its answer.
 func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL == nil {
+		closeReqBody(req)
 		return nil, errors.New("callscreen: RoundTrip: nil request URL")
 	}
 	// The zero address limits this check to the scheme.
 	if d := rt.policy.decide(req.Context(), rt.policy.check(req.URL, netip.Addr{}, 0)); d != nil {
+		closeReqBody(req)
 		return nil, d
+	}
+	// net.Dialer connects an empty host (such as "http://:5000") to loopback
+	// on Linux and macOS. This check runs after the scheme check so a
+	// disallowed scheme with an empty host reports ReasonScheme.
+	if req.URL.Hostname() == "" {
+		closeReqBody(req)
+		return nil, fmt.Errorf("callscreen: RoundTrip: %q: host required", redactURL(req.URL))
 	}
 
 	var proxyURL *url.URL
 	if rt.proxy != nil {
 		u, err := rt.proxy(req)
 		if err != nil {
+			closeReqBody(req)
 			return nil, fmt.Errorf("callscreen: RoundTrip: proxy for %s: %w", redactURL(req.URL), err)
 		}
 		proxyURL = u
@@ -169,6 +179,15 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// WithContext returns a shallow copy, so the caller's request is not modified.
 	outreq := req.WithContext(withState(req.Context(), &requestState{proxy: proxyURL}))
 	return rt.proxied.RoundTrip(outreq)
+}
+
+// closeReqBody closes req.Body when non-nil. RoundTrip calls it on errors
+// returned before calling direct or proxied because http.RoundTripper
+// requires RoundTrip to close the body.
+func closeReqBody(req *http.Request) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
 }
 
 // finishTargetRequest records the peer address's class when the policy has a

@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -70,10 +72,13 @@ func WithDialer(d *net.Dialer) Option {
 // pre-connect check, dialContext wraps the connection in a targetConn for
 // finishTargetRequest.
 //
-// An address that is not host:port, such as a Unix socket path, is an error.
+// An address that is not host:port, such as ":80" or a Unix socket path, is an
+// error.
 func (p *Policy) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	host, _, err := net.SplitHostPort(address)
-	if err != nil {
+	// net.SplitHostPort accepts ":port" with an empty host. net.Dialer
+	// connects ":port" to loopback on Linux and macOS.
+	if err != nil || host == "" {
 		return nil, fmt.Errorf("callscreen: DialContext: address %q is not host:port", address)
 	}
 	var td *targetDial
@@ -130,13 +135,18 @@ func peerAddrPort(addr net.Addr) (netip.AddrPort, bool) {
 // candidate address immediately before connect, including both address
 // families in an RFC 6555 race.
 //
-// decide reports class denials in report-only mode and permits the caller's
-// hook to run.
+// The hook returns an error directly for an unparseable address parameter
+// without calling decide or the caller's hook. decide reports class denials
+// in report-only mode and permits the caller's hook to run.
 func (p *Policy) controlContext() func(context.Context, string, string, syscall.RawConn) error {
 	callerContext := p.callerControlContext
 	callerPlain := p.callerControl
 	return func(ctx context.Context, network, address string, c syscall.RawConn) error {
-		if d := p.decide(ctx, p.veto(ctx, address)); d != nil {
+		denial, err := p.veto(ctx, address)
+		if err != nil {
+			return err
+		}
+		if d := p.decide(ctx, denial); d != nil {
 			return d
 		}
 		switch {
@@ -149,15 +159,16 @@ func (p *Policy) controlContext() func(context.Context, string, string, syscall.
 	}
 }
 
-// veto returns the denial for a candidate address, or nil if it is permitted.
-// It returns nil for an address that is not an IP address and port. On a target
-// dial, veto permits the candidate when the policy has a baseline and the
-// target does not have a recorded class. net.Dialer can then try each resolved
-// address until one connects.
-func (p *Policy) veto(ctx context.Context, address string) *Denial {
-	ap, err := netip.ParseAddrPort(address)
+// veto checks a candidate address. It returns a denial and a nil error if the
+// address is refused, (nil, nil) if it is permitted, or a nil denial and an
+// error if address cannot be parsed. On a target dial, veto permits the
+// candidate when the policy has a baseline and the target does not have a
+// recorded class. net.Dialer can then try each resolved address until one
+// connects.
+func (p *Policy) veto(ctx context.Context, address string) (*Denial, error) {
+	ap, err := parseControlAddr(address)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("callscreen: ControlContext: invalid address %q", address)
 	}
 	addr := ap.Addr()
 	if td := targetDialFromContext(ctx); td != nil {
@@ -169,9 +180,40 @@ func (p *Policy) veto(ctx context.Context, address string) *Denial {
 			return bypass
 		}()
 		if bypass {
-			return nil
+			return nil, nil
 		}
 	}
 	// The dialer receives an address. This check omits the URL scheme.
-	return p.check(nil, addr, int(ap.Port()))
+	return p.check(nil, addr, int(ap.Port())), nil
+}
+
+// parseControlAddr parses an address passed to ControlContext into a
+// netip.AddrPort.
+//
+// Go's net.TCPAddr.String formats a zoned IPv4-mapped IPv6 address as an
+// unbracketed IPv4 address with a zone, such as "169.254.169.254%x:80"
+// for "[::ffff:169.254.169.254%x]:80". netip.ParseAddrPort rejects zones
+// on IPv4 addresses. The fallback strips the zone and parses the IPv4
+// address and port.
+func parseControlAddr(address string) (netip.AddrPort, error) {
+	if ap, err := netip.ParseAddrPort(address); err == nil {
+		return ap, nil
+	}
+	host, portStr, err := net.SplitHostPort(address)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	base, zone, ok := strings.Cut(host, "%")
+	if !ok || zone == "" {
+		return netip.AddrPort{}, fmt.Errorf("invalid address %q", address)
+	}
+	addr, err := netip.ParseAddr(base)
+	if err != nil || !addr.Is4() {
+		return netip.AddrPort{}, fmt.Errorf("invalid address %q", address)
+	}
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	return netip.AddrPortFrom(addr, uint16(port)), nil
 }

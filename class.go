@@ -36,8 +36,9 @@ const (
 	ClassPublic Class = iota + 1
 
 	// ClassPrivate covers private and site-local networks: 10.0.0.0/8,
-	// 172.16.0.0/12, 192.168.0.0/16, fc00::/7 (excluding fd00:ec2::254/128
-	// and fd20:ce::254/128 in [ClassMetadata]), and fec0::/10.
+	// 172.16.0.0/12, 192.168.0.0/16, fc00::/7 (excluding fd00:42::42/128,
+	// fd00:ec2::23/128, fd00:ec2::254/128, and fd20:ce::254/128 in
+	// [ClassMetadata]), and fec0::/10.
 	ClassPrivate
 
 	// ClassLoopback covers loopback and unspecified addresses: 127.0.0.0/8,
@@ -45,16 +46,21 @@ const (
 	ClassLoopback
 
 	// ClassLinkLocal covers link-local unicast addresses: 169.254.0.0/16
-	// (excluding 169.254.169.254/32 in [ClassMetadata]) and fe80::/10.
+	// (excluding 169.254.0.23/32, 169.254.42.42/32, 169.254.169.254/32,
+	// 169.254.170.2/32, and 169.254.170.23/32 in [ClassMetadata]) and
+	// fe80::/10.
 	ClassLinkLocal
 
 	// ClassCarrierNAT covers shared carrier-NAT space: 100.64.0.0/10
 	// (excluding 100.100.100.200/32 in [ClassMetadata]).
 	ClassCarrierNAT
 
-	// ClassMetadata covers cloud instance metadata endpoints:
-	// 169.254.169.254/32, 168.63.129.16/32, 100.100.100.200/32,
-	// 192.0.0.192/32, fd00:ec2::254/128, and fd20:ce::254/128.
+	// ClassMetadata covers cloud instance metadata and container and pod
+	// credential endpoints: 169.254.0.23/32, 169.254.42.42/32,
+	// 169.254.169.254/32, 169.254.170.2/32, 169.254.170.23/32,
+	// 168.63.129.16/32, 100.100.100.200/32, 192.0.0.192/32,
+	// fd00:42::42/128, fd00:ec2::23/128, fd00:ec2::254/128, and
+	// fd20:ce::254/128.
 	ClassMetadata
 
 	// ClassTesting covers documentation and benchmarking prefixes:
@@ -138,6 +144,10 @@ var (
 		{netip.MustParsePrefix("168.63.129.16/32"), ClassMetadata},   // Azure platform channel, ordinary public space
 		{netip.MustParsePrefix("100.100.100.200/32"), ClassMetadata}, // Alibaba Cloud ECS
 		{netip.MustParsePrefix("192.0.0.192/32"), ClassMetadata},     // Oracle Cloud Infrastructure Compute Classic
+		{netip.MustParsePrefix("169.254.170.23/32"), ClassMetadata},  // AWS EKS Pod Identity Agent
+		{netip.MustParsePrefix("169.254.170.2/32"), ClassMetadata},   // AWS ECS Task Metadata
+		{netip.MustParsePrefix("169.254.0.23/32"), ClassMetadata},    // Tencent Cloud CVM IMDS
+		{netip.MustParsePrefix("169.254.42.42/32"), ClassMetadata},   // Scaleway IMDS
 
 		{netip.MustParsePrefix("192.0.2.0/24"), ClassTesting},    // RFC 5737 TEST-NET-1
 		{netip.MustParsePrefix("198.51.100.0/24"), ClassTesting}, // RFC 5737 TEST-NET-2
@@ -170,6 +180,8 @@ var (
 		// (checked 2026-08-23).
 		{netip.MustParsePrefix("fd00:ec2::254/128"), ClassMetadata}, // AWS EC2 over IPv6
 		{netip.MustParsePrefix("fd20:ce::254/128"), ClassMetadata},  // Google Compute Engine over IPv6
+		{netip.MustParsePrefix("fd00:ec2::23/128"), ClassMetadata},  // AWS EKS Pod Identity Agent over IPv6
+		{netip.MustParsePrefix("fd00:42::42/128"), ClassMetadata},   // Scaleway IMDS over IPv6
 
 		{netip.MustParsePrefix("2001:db8::/32"), ClassTesting}, // RFC 3849 documentation
 		{netip.MustParsePrefix("3fff::/20"), ClassTesting},     // RFC 9637 documentation

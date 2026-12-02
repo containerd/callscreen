@@ -98,14 +98,34 @@ func TestClassify(t *testing.T) {
 
 		// Metadata entries take precedence over broader matching
 		// prefixes.
-		{"169.254.169.254", ClassMetadata},  // inside link-local
-		{"168.63.129.16", ClassMetadata},    // otherwise public
-		{"100.100.100.200", ClassMetadata},  // inside carrier NAT
-		{"192.0.0.192", ClassMetadata},      // inside reserved
-		{"fd00:ec2::254", ClassMetadata},    // inside private
-		{"fd20:ce::254", ClassMetadata},     // inside private
-		{"169.254.169.253", ClassLinkLocal}, // neighbors stay in the wider class
+		{"169.254.0.23", ClassMetadata},    // inside link-local
+		{"169.254.42.42", ClassMetadata},   // inside link-local
+		{"169.254.169.254", ClassMetadata}, // inside link-local
+		{"169.254.170.2", ClassMetadata},   // inside link-local
+		{"169.254.170.23", ClassMetadata},  // inside link-local
+		{"168.63.129.16", ClassMetadata},   // otherwise public
+		{"100.100.100.200", ClassMetadata}, // inside carrier NAT
+		{"192.0.0.192", ClassMetadata},     // inside reserved
+		{"fd00:42::42", ClassMetadata},     // inside private
+		{"fd00:ec2::23", ClassMetadata},    // inside private
+		{"fd00:ec2::254", ClassMetadata},   // inside private
+		{"fd20:ce::254", ClassMetadata},    // inside private
+
+		// Neighbors stay in the wider class.
+		{"169.254.0.22", ClassLinkLocal},
+		{"169.254.0.24", ClassLinkLocal},
+		{"169.254.42.41", ClassLinkLocal},
+		{"169.254.42.43", ClassLinkLocal},
+		{"169.254.169.253", ClassLinkLocal},
+		{"169.254.170.1", ClassLinkLocal},
+		{"169.254.170.3", ClassLinkLocal},
+		{"169.254.170.22", ClassLinkLocal},
+		{"169.254.170.24", ClassLinkLocal},
 		{"100.100.100.201", ClassCarrierNAT},
+		{"fd00:42::41", ClassPrivate},
+		{"fd00:42::43", ClassPrivate},
+		{"fd00:ec2::22", ClassPrivate},
+		{"fd00:ec2::24", ClassPrivate},
 		{"fd00:ec2::253", ClassPrivate},
 
 		{"192.0.2.1", ClassTesting},
@@ -229,6 +249,26 @@ func TestClassifyUnwrapsEmbeddedIPv4(t *testing.T) {
 		{"::ffff:169.254.169.254", ClassMetadata},
 		{"64:ff9b::a9fe:a9fe", ClassMetadata},
 		{"2002:a9fe:a9fe::", ClassMetadata},
+
+		// These addresses encode 169.254.0.23.
+		{"::ffff:169.254.0.23", ClassMetadata},
+		{"64:ff9b::a9fe:17", ClassMetadata},
+		{"2002:a9fe:17::", ClassMetadata},
+
+		// These addresses encode 169.254.42.42.
+		{"::ffff:169.254.42.42", ClassMetadata},
+		{"64:ff9b::a9fe:2a2a", ClassMetadata},
+		{"2002:a9fe:2a2a::", ClassMetadata},
+
+		// These addresses encode 169.254.170.2.
+		{"::ffff:169.254.170.2", ClassMetadata},
+		{"64:ff9b::a9fe:aa02", ClassMetadata},
+		{"2002:a9fe:aa02::", ClassMetadata},
+
+		// These addresses encode 169.254.170.23.
+		{"::ffff:169.254.170.23", ClassMetadata},
+		{"64:ff9b::a9fe:aa17", ClassMetadata},
+		{"2002:a9fe:aa17::", ClassMetadata},
 
 		// A public address stays public through every encoding.
 		{"::ffff:8.8.8.8", ClassPublic},
