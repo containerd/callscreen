@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -411,6 +412,216 @@ func TestRoundTripDeniesZonedIPv4MappedLiteral(t *testing.T) {
 		}
 		if seen := hookRec.seen(); len(seen) != 0 {
 			t.Errorf("%s called caller ControlContext with %q, want none", desc, seen)
+		}
+	})
+}
+
+// trackingBody is an io.ReadCloser request body that counts Close calls.
+type trackingBody struct {
+	r      io.Reader
+	closes atomic.Int64
+}
+
+func (b *trackingBody) Read(p []byte) (int, error) {
+	if b.r == nil {
+		return 0, io.EOF
+	}
+	return b.r.Read(p)
+}
+
+func (b *trackingBody) Close() error {
+	b.closes.Add(1)
+	return nil
+}
+
+func (b *trackingBody) closeCount() int {
+	return int(b.closes.Load())
+}
+
+func TestRoundTripClosesRequestBodyOnEarlyErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		makeRT func(*testing.T) http.RoundTripper
+		newReq func(*testing.T, io.ReadCloser) *http.Request
+	}{
+		{
+			name: "nil request URL",
+			makeRT: func(t *testing.T) http.RoundTripper {
+				return mustWrap(t, mustPolicy(t, WithTarget("https://example.com")))
+			},
+			newReq: func(_ *testing.T, body io.ReadCloser) *http.Request {
+				return &http.Request{
+					Method: http.MethodPost,
+					Body:   body,
+				}
+			},
+		},
+		{
+			name: "scheme denial",
+			makeRT: func(t *testing.T) http.RoundTripper {
+				return mustWrap(t, mustPolicy(t, WithTarget("https://example.com")))
+			},
+			newReq: func(t *testing.T, body io.ReadCloser) *http.Request {
+				t.Helper()
+				req, err := http.NewRequest(http.MethodPost, "http://example.com/v2/", body)
+				if err != nil {
+					t.Fatalf("http.NewRequest = _, %v, want a request", err)
+				}
+				return req
+			},
+		},
+		{
+			name: "unsupported scheme denial",
+			makeRT: func(t *testing.T) http.RoundTripper {
+				return mustWrap(t, mustPolicy(t, WithTarget("http://example.com")))
+			},
+			newReq: func(t *testing.T, body io.ReadCloser) *http.Request {
+				t.Helper()
+				req, err := http.NewRequest(http.MethodPost, "ftp://example.com/v2/", body)
+				if err != nil {
+					t.Fatalf("http.NewRequest = _, %v, want a request", err)
+				}
+				return req
+			},
+		},
+		{
+			name: "proxy function error",
+			makeRT: func(t *testing.T) http.RoundTripper {
+				base := &http.Transport{
+					Proxy: func(*http.Request) (*url.URL, error) {
+						return nil, errors.New("proxy lookup failed")
+					},
+				}
+				rt, err := mustPolicy(t, WithTarget("https://example.com")).Wrap(base)
+				if err != nil {
+					t.Fatalf("Wrap(transport with a Proxy) = _, %v, want a RoundTripper", err)
+				}
+				return rt
+			},
+			newReq: func(t *testing.T, body io.ReadCloser) *http.Request {
+				t.Helper()
+				req, err := http.NewRequest(http.MethodPost, "https://example.com/v2/", body)
+				if err != nil {
+					t.Fatalf("http.NewRequest = _, %v, want a request", err)
+				}
+				return req
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rt := tt.makeRT(t)
+
+			body := &trackingBody{r: strings.NewReader("payload")}
+			resp, err := rt.RoundTrip(tt.newReq(t, body))
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if err == nil {
+				t.Fatalf("RoundTrip with tracking body = response, nil, want an error")
+			}
+			if got := body.closeCount(); got != 1 {
+				t.Errorf("RoundTrip closed request body %d times, want 1", got)
+			}
+
+			resp, err = rt.RoundTrip(tt.newReq(t, nil))
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if err == nil {
+				t.Fatalf("RoundTrip with nil body = response, nil, want an error")
+			}
+		})
+	}
+}
+
+// The underlying direct or proxied transport owns closing req.Body after delegation.
+func TestRoundTripDoesNotDoubleCloseRequestBodyOnDelegation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Run("direct request succeeds", func(t *testing.T) {
+		p := mustPolicy(t, WithTarget("http://127.0.0.1"))
+		rt := mustWrap(t, p)
+		body := &trackingBody{r: strings.NewReader("payload")}
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/v2/", body)
+		if err != nil {
+			t.Fatalf("http.NewRequest = _, %v, want a request", err)
+		}
+
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip = _, %v, want a response", err)
+		}
+		resp.Body.Close()
+		if got := body.closeCount(); got != 1 {
+			t.Errorf("RoundTrip closed request body %d times, want 1", got)
+		}
+	})
+
+	t.Run("direct target hostname request succeeds", func(t *testing.T) {
+		dns := newDNSServer(t, dnsScript{destName + ".": {{"127.0.0.1"}}})
+		p := mustPolicy(t, WithTarget("http://"+destName), WithDialer(&net.Dialer{Resolver: dns.resolver()}))
+		rt := mustWrap(t, p)
+		body := &trackingBody{r: strings.NewReader("payload")}
+		target := "http://" + destName + ":" + strconv.Itoa(serverPort(t, srv)) + "/v2/"
+		req, err := http.NewRequest(http.MethodPost, target, body)
+		if err != nil {
+			t.Fatalf("http.NewRequest = _, %v, want a request", err)
+		}
+
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip = _, %v, want a response", err)
+		}
+		resp.Body.Close()
+		if got := body.closeCount(); got != 1 {
+			t.Errorf("RoundTrip closed request body %d times, want 1", got)
+		}
+	})
+
+	t.Run("direct request fails inside transport", func(t *testing.T) {
+		p := mustPolicy(t, WithTarget("http://registry.example.com"))
+		rt := mustWrap(t, p)
+		body := &trackingBody{r: strings.NewReader("payload")}
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/v2/", body)
+		if err != nil {
+			t.Fatalf("http.NewRequest = _, %v, want a request", err)
+		}
+
+		resp, err := rt.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil {
+			t.Fatalf("RoundTrip = response, nil, want a denial")
+		}
+		denial(t, "RoundTrip", err)
+		if got := body.closeCount(); got != 1 {
+			t.Errorf("RoundTrip closed request body %d times, want 1", got)
+		}
+	})
+
+	t.Run("proxied request succeeds", func(t *testing.T) {
+		proxy := newFakeProxy(t)
+		p := mustPolicy(t, WithTarget("http://127.0.0.1"))
+		rt := wrapWithProxy(t, p, &http.Transport{}, proxy.url())
+		body := &trackingBody{r: strings.NewReader("payload")}
+		req, err := http.NewRequest(http.MethodPost, "http://"+destName+"/v2/", body)
+		if err != nil {
+			t.Fatalf("http.NewRequest = _, %v, want a request", err)
+		}
+
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("RoundTrip = _, %v, want a response", err)
+		}
+		resp.Body.Close()
+		if got := body.closeCount(); got != 1 {
+			t.Errorf("RoundTrip closed request body %d times, want 1", got)
 		}
 	})
 }
