@@ -100,6 +100,13 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		closeReqBody(req)
 		return nil, d
 	}
+	// net.Dialer connects an empty host (such as "http://:5000") to loopback
+	// on Linux and macOS. This check runs after the scheme check so a
+	// disallowed scheme with an empty host reports ReasonScheme.
+	if req.URL.Hostname() == "" {
+		closeReqBody(req)
+		return nil, fmt.Errorf("callscreen: RoundTrip: %q: host required", redactURL(req.URL))
+	}
 
 	var proxyURL *url.URL
 	if rt.proxy != nil {

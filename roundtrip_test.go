@@ -19,6 +19,7 @@ package callscreen
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -622,6 +623,184 @@ func TestRoundTripDoesNotDoubleCloseRequestBodyOnDelegation(t *testing.T) {
 		resp.Body.Close()
 		if got := body.closeCount(); got != 1 {
 			t.Errorf("RoundTrip closed request body %d times, want 1", got)
+		}
+	})
+}
+
+// RoundTrip rejects URLs without a host (such as "http://:5000") before
+// dialing, closes any non-nil request body, and preserves ReasonScheme denials
+// when the scheme is disallowed.
+func TestRoundTripRejectsEmptyHost(t *testing.T) {
+	t.Run("permitted scheme", func(t *testing.T) {
+		tests := []struct {
+			name       string
+			target     string
+			scheme     string
+			reportOnly bool
+		}{
+			{name: "http/enforcing", target: "http://127.0.0.1", scheme: "http", reportOnly: false},
+			{name: "http/report-only", target: "http://127.0.0.1", scheme: "http", reportOnly: true},
+			{name: "https/enforcing", target: "https://127.0.0.1", scheme: "https", reportOnly: false},
+			{name: "https/report-only", target: "https://127.0.0.1", scheme: "https", reportOnly: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				ln := listen(t, "127.0.0.1:0")
+				port := ln.port(t)
+				var rec denialRecorder
+				p := mustPolicy(t, reportOnlyOpts(tt.reportOnly, WithTarget(tt.target), rec.option())...)
+				rt := mustWrap(t, p)
+				rawURL := tt.scheme + "://:" + strconv.Itoa(port) + "/v2/"
+				wantErr := fmt.Sprintf("callscreen: RoundTrip: %q: host required", rawURL)
+
+				for _, withBody := range []bool{true, false} {
+					var body io.ReadCloser
+					var tracker *trackingBody
+					if withBody {
+						tracker = &trackingBody{r: strings.NewReader("payload")}
+						body = tracker
+					}
+					req, err := http.NewRequest(http.MethodPost, rawURL, body)
+					if err != nil {
+						t.Fatalf("http.NewRequest = _, %v, want a request", err)
+					}
+					resp, err := rt.RoundTrip(req)
+					if resp != nil {
+						resp.Body.Close()
+					}
+					if err == nil {
+						t.Fatalf("RoundTrip(%q) = response, nil, want an error", rawURL)
+					}
+					if err.Error() != wantErr {
+						t.Errorf("RoundTrip(%q) = _, %q, want %q", rawURL, err, wantErr)
+					}
+					var d *Denial
+					if errors.As(err, &d) {
+						t.Errorf("RoundTrip(%q) = _, %v (*Denial), want non-Denial error", rawURL, err)
+					}
+					if tracker != nil {
+						if got := tracker.closeCount(); got != 1 {
+							t.Errorf("RoundTrip(%q) closed request body %d times, want 1", rawURL, got)
+						}
+					}
+				}
+				rec.wantNone(t, "RoundTrip("+rawURL+")")
+				if got := ln.accepted(t); len(got) != 0 {
+					t.Errorf("RoundTrip(%q): listener accepted %q, want none", rawURL, got)
+				}
+			})
+		}
+	})
+
+	t.Run("disallowed scheme reports ReasonScheme", func(t *testing.T) {
+		tests := []struct {
+			name       string
+			reportOnly bool
+		}{
+			{name: "enforcing", reportOnly: false},
+			{name: "report-only", reportOnly: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				ln := listen(t, "127.0.0.1:0")
+				port := ln.port(t)
+				var rec denialRecorder
+				p := mustPolicy(t, reportOnlyOpts(tt.reportOnly, WithTarget("https://127.0.0.1"), rec.option())...)
+				rt := mustWrap(t, p)
+				rawURL := "http://:" + strconv.Itoa(port) + "/v2/"
+				wantErr := fmt.Sprintf("callscreen: RoundTrip: %q: host required", rawURL)
+
+				for _, withBody := range []bool{true, false} {
+					var body io.ReadCloser
+					var tracker *trackingBody
+					if withBody {
+						tracker = &trackingBody{r: strings.NewReader("payload")}
+						body = tracker
+					}
+					req, err := http.NewRequest(http.MethodPost, rawURL, body)
+					if err != nil {
+						t.Fatalf("http.NewRequest = _, %v, want a request", err)
+					}
+					resp, err := rt.RoundTrip(req)
+					if resp != nil {
+						resp.Body.Close()
+					}
+					if err == nil {
+						t.Fatalf("RoundTrip(%q) = response, nil, want an error", rawURL)
+					}
+					if tt.reportOnly {
+						if err.Error() != wantErr {
+							t.Errorf("RoundTrip(%q) = _, %q, want %q", rawURL, err, wantErr)
+						}
+						var d *Denial
+						if errors.As(err, &d) {
+							t.Errorf("RoundTrip(%q) = _, %v (*Denial), want non-Denial error", rawURL, err)
+						}
+					} else {
+						d := denial(t, "RoundTrip("+rawURL+")", err)
+						if d.Reason != ReasonScheme {
+							t.Errorf("RoundTrip(%q) denial Reason = %v, want %v", rawURL, d.Reason, ReasonScheme)
+						}
+					}
+					if tracker != nil {
+						if got := tracker.closeCount(); got != 1 {
+							t.Errorf("RoundTrip(%q) closed request body %d times, want 1", rawURL, got)
+						}
+					}
+				}
+				rec.wantReasons(t, "RoundTrip("+rawURL+")", ReasonScheme, ReasonScheme)
+				if got := ln.accepted(t); len(got) != 0 {
+					t.Errorf("RoundTrip(%q): listener accepted %q, want none", rawURL, got)
+				}
+			})
+		}
+	})
+
+	t.Run("before Proxy function", func(t *testing.T) {
+		ln := listen(t, "127.0.0.1:0")
+		port := ln.port(t)
+		var proxyCalled atomic.Bool
+		base := &http.Transport{
+			Proxy: func(*http.Request) (*url.URL, error) {
+				proxyCalled.Store(true)
+				return nil, nil
+			},
+		}
+		p := mustPolicy(t, WithTarget("http://127.0.0.1"))
+		rt, err := p.Wrap(base)
+		if err != nil {
+			t.Fatalf("Wrap(transport with a Proxy) = _, %v, want a RoundTripper", err)
+		}
+		rawURL := "http://:" + strconv.Itoa(port) + "/"
+		tracker := &trackingBody{r: strings.NewReader("payload")}
+		req, err := http.NewRequest(http.MethodPost, rawURL, tracker)
+		if err != nil {
+			t.Fatalf("http.NewRequest = _, %v, want a request", err)
+		}
+
+		resp, err := rt.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil {
+			t.Fatalf("RoundTrip(%q) = response, nil, want an error", rawURL)
+		}
+		wantErr := fmt.Sprintf("callscreen: RoundTrip: %q: host required", rawURL)
+		if err.Error() != wantErr {
+			t.Errorf("RoundTrip(%q) = _, %q, want %q", rawURL, err, wantErr)
+		}
+		var d *Denial
+		if errors.As(err, &d) {
+			t.Errorf("RoundTrip(%q) = _, %v (*Denial), want non-Denial error", rawURL, err)
+		}
+		if proxyCalled.Load() {
+			t.Errorf("RoundTrip(%q) called Proxy function, want no call", rawURL)
+		}
+		if got := tracker.closeCount(); got != 1 {
+			t.Errorf("RoundTrip(%q) closed request body %d times, want 1", rawURL, got)
+		}
+		if got := ln.accepted(t); len(got) != 0 {
+			t.Errorf("RoundTrip(%q): listener accepted %q, want none", rawURL, got)
 		}
 	})
 }

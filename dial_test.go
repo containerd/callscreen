@@ -657,6 +657,59 @@ func TestDialContextRefusesAnAddressThatIsNotHostPort(t *testing.T) {
 	}
 }
 
+// dialContext rejects addresses with an empty host (such as ":5000") before
+// calling net.Dialer, in both enforcing and report-only modes.
+func TestDialContextRejectsEmptyHost(t *testing.T) {
+	tests := []struct {
+		name       string
+		reportOnly bool
+	}{
+		{name: "enforcing", reportOnly: false},
+		{name: "report-only", reportOnly: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln := listen(t, "127.0.0.1:0")
+			address := ":" + strconv.Itoa(ln.port(t))
+			var denialRec denialRecorder
+			var hookRec hookRecorder
+			d := &net.Dialer{
+				ControlContext: func(_ context.Context, network, addr string, _ syscall.RawConn) error {
+					hookRec.record(network, addr)
+					return nil
+				},
+			}
+			p := mustPolicy(t, reportOnlyOpts(tt.reportOnly, WithTarget("https://127.0.0.1"), WithDialer(d), denialRec.option())...)
+			desc := describeDial(address)
+
+			conn, err := p.dialContext(context.Background(), "tcp", address)
+
+			if conn != nil {
+				conn.Close()
+				t.Fatalf("%s returned a connection, want none", desc)
+			}
+			if err == nil {
+				t.Fatalf("%s = _, nil, want an error", desc)
+			}
+			want := fmt.Sprintf("callscreen: DialContext: address %q is not host:port", address)
+			if err.Error() != want {
+				t.Errorf("%s = _, %q, want %q", desc, err, want)
+			}
+			var den *Denial
+			if errors.As(err, &den) {
+				t.Errorf("%s = _, %v (*Denial), want non-Denial error", desc, err)
+			}
+			denialRec.wantNone(t, desc)
+			if got := hookRec.seen(); len(got) != 0 {
+				t.Errorf("%s: dialer hook saw %q, want no dial", desc, got)
+			}
+			if got := ln.accepted(t); len(got) != 0 {
+				t.Errorf("%s: listener accepted %q, want none", desc, got)
+			}
+		})
+	}
+}
+
 // controlContext classifies a zoned dotted-quad IPv4 address (produced by
 // net.TCPAddr.String for a zoned IPv4-mapped IPv6 literal) by its IPv4 address.
 func TestControlContextZonedIPv4(t *testing.T) {

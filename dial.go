@@ -72,10 +72,13 @@ func WithDialer(d *net.Dialer) Option {
 // pre-connect check, dialContext wraps the connection in a targetConn for
 // finishTargetRequest.
 //
-// An address that is not host:port, such as a Unix socket path, is an error.
+// An address that is not host:port, such as ":80" or a Unix socket path, is an
+// error.
 func (p *Policy) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	host, _, err := net.SplitHostPort(address)
-	if err != nil {
+	// net.SplitHostPort accepts ":port" with an empty host. net.Dialer
+	// connects ":port" to loopback on Linux and macOS.
+	if err != nil || host == "" {
 		return nil, fmt.Errorf("callscreen: DialContext: address %q is not host:port", address)
 	}
 	var td *targetDial
