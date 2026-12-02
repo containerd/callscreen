@@ -23,7 +23,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -331,4 +333,84 @@ func TestRoundTripLeavesTheRequestAlone(t *testing.T) {
 	if got := stateFromContext(req.Context()); got != nil {
 		t.Errorf("RoundTrip(req) put the per-request state in the caller's own request context, want it only in the clone passed to the transport")
 	}
+}
+
+// The policy denies HTTP requests to bracketed IPv4-mapped IPv6 literals
+// with a zone suffix (such as http://[::ffff:169.254.169.254%25x]/) under the
+// underlying IPv4 address's class (ReasonClass) and reports the denial to
+// OnDenial before any connection is made.
+func TestRoundTripDeniesZonedIPv4MappedLiteral(t *testing.T) {
+	t.Run("loopback", func(t *testing.T) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf(`net.Listen("tcp4", "127.0.0.1:0") = _, %v`, err)
+		}
+		var hits hitCounter
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.hit()
+			io.WriteString(w, lastHopBody)
+		}))
+		srv.Listener.Close()
+		srv.Listener = ln
+		srv.Start()
+		t.Cleanup(srv.Close)
+
+		port := serverPort(t, srv)
+		var rec denialRecorder
+		p := mustPolicy(t, WithTarget("http://registry.example.com"), rec.option())
+		rt := mustWrap(t, p)
+		target := "http://[::ffff:127.0.0.1%25x]:" + strconv.Itoa(port) + "/v2/"
+		desc := "client.Get(" + target + ")"
+
+		resp, err := (&http.Client{Transport: rt}).Get(target)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil {
+			t.Fatalf("%s = response, nil, want a denial", desc)
+		}
+		d := denial(t, desc, err)
+		if d.Class != ClassLoopback || d.Addr != netip.MustParseAddr("127.0.0.1") || d.Port != port || d.Reason != ReasonClass {
+			t.Errorf("%s denial = %+v, want Loopback 127.0.0.1:%d ReasonClass", desc, d, port)
+		}
+		rep := rec.only(t, desc)
+		if rep.Class != ClassLoopback || rep.Addr != netip.MustParseAddr("127.0.0.1") || rep.Port != port {
+			t.Errorf("%s OnDenial = %+v, want Loopback 127.0.0.1:%d", desc, rep, port)
+		}
+		hits.wantHits(t, desc, "loopback", 0)
+	})
+
+	t.Run("metadata", func(t *testing.T) {
+		var denialRec denialRecorder
+		var hookRec hookRecorder
+		d := &net.Dialer{
+			ControlContext: func(_ context.Context, network, addr string, _ syscall.RawConn) error {
+				hookRec.record(network, addr)
+				return errStopDial
+			},
+		}
+		p := mustPolicy(t, WithTarget("http://registry.example.com"), WithDialer(d), denialRec.option())
+		rt := mustWrap(t, p)
+		const target = "http://[::ffff:169.254.169.254%25x]/latest/meta-data/"
+		desc := "client.Get(" + target + ")"
+
+		resp, err := (&http.Client{Transport: rt}).Get(target)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if err == nil {
+			t.Fatalf("%s = response, nil, want a denial", desc)
+		}
+		got := denial(t, desc, err)
+		if got.Class != ClassMetadata || got.Addr != netip.MustParseAddr("169.254.169.254") || got.Port != 80 || got.Reason != ReasonClass {
+			t.Errorf("%s denial = %+v, want Metadata 169.254.169.254:80 ReasonClass", desc, got)
+		}
+		rep := denialRec.only(t, desc)
+		if rep.Class != ClassMetadata || rep.Addr != netip.MustParseAddr("169.254.169.254") || rep.Port != 80 {
+			t.Errorf("%s OnDenial = %+v, want Metadata 169.254.169.254:80", desc, rep)
+		}
+		if seen := hookRec.seen(); len(seen) != 0 {
+			t.Errorf("%s called caller ControlContext with %q, want none", desc, seen)
+		}
+	})
 }
