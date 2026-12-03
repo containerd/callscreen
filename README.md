@@ -3,7 +3,8 @@
 callscreen is a Go library that limits the destinations an outbound HTTP
 client can reach. It wraps an `*http.Transport` and checks each request's
 scheme, and the IP address of each direct-dialed connection, against a policy
-built from a target URL.
+that permits public addresses over `https`, optionally extended by a target
+URL.
 
 A server can send the client to other destinations through a redirect, a DNS
 answer that resolves to an internal address, or a URL in a response that the
@@ -15,18 +16,22 @@ application requests it through the wrapped client.
 
 ## Rules
 
-The policy's baseline comes from the target URL passed to `WithTarget`.
+A policy created with `New()` permits only public addresses over `https`.
+Passing `WithTarget` extends the baseline with the target URL's address class
+and scheme.
 
 **Address class.** callscreen classifies every IP address as one of public,
 private, loopback, link-local, carrier NAT, metadata, testing, or reserved.
-The baseline permits public addresses and the target's address class. A
-target of `http://127.0.0.1:5000` permits public and loopback addresses. For a
-hostname target, the policy records the peer's address class on the first
-direct request to that hostname that receives an HTTP response. Until then, the
-policy permits only public addresses for other hosts.
+Without a target, the baseline permits only public addresses. With a target, it
+permits public addresses and the target's address class. A target of
+`http://127.0.0.1:5000` permits public and loopback addresses. For a hostname
+target, the policy records the peer's address class on the first direct request
+to that hostname that receives an HTTP response. Until then, the policy permits
+only public addresses for other hosts.
 
-**Scheme.** An `https` target permits only `https` requests. An `http` target
-permits `http` and `https` requests. The policy denies every other scheme.
+**Scheme.** Without a target, or with an `https` target, the policy permits
+only `https` requests. An `http` target permits `http` and `https` requests.
+The policy denies every other scheme.
 
 ## Install
 
@@ -38,8 +43,8 @@ callscreen requires Go 1.25.0 or later.
 
 ## Usage
 
-Build a policy with `New` and `WithTarget`, wrap an `*http.Transport`, and use
-the result as the client's transport:
+Build a policy with `New` (optionally passing `WithTarget`), wrap an
+`*http.Transport`, and use the result as the client's transport:
 
 ```go
 package main
