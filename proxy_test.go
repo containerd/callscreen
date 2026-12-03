@@ -30,7 +30,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"net/textproto"
 	"net/url"
 	"os"
 	"strings"
@@ -234,10 +233,11 @@ func (p *fakeProxy) handle(conn net.Conn) {
 	p.track(conn)
 	br := bufio.NewReader(conn)
 	for {
-		req, err := readRequestHead(br)
+		httpReq, err := http.ReadRequest(br)
 		if err != nil {
 			return
 		}
+		req := recordedRequest{method: httpReq.Method, target: httpReq.RequestURI}
 		p.mu.Lock()
 		p.requests = append(p.requests, req)
 		respond := p.respond
@@ -245,6 +245,11 @@ func (p *fakeProxy) handle(conn net.Conn) {
 
 		if req.method == http.MethodConnect {
 			p.tunnel(conn, br, req.target)
+			return
+		}
+		_, err = io.Copy(io.Discard, httpReq.Body)
+		httpReq.Body.Close()
+		if err != nil {
 			return
 		}
 		respond(conn, req)
@@ -273,24 +278,6 @@ func (p *fakeProxy) tunnel(conn net.Conn, br *bufio.Reader, target string) {
 	io.Copy(conn, up)
 	conn.Close()
 	<-done
-}
-
-// readRequestHead reads the request method and target and consumes the
-// headers.
-func readRequestHead(br *bufio.Reader) (recordedRequest, error) {
-	tp := textproto.NewReader(br)
-	line, err := tp.ReadLine()
-	if err != nil {
-		return recordedRequest{}, err
-	}
-	parts := strings.Fields(line)
-	if len(parts) < 2 {
-		return recordedRequest{}, fmt.Errorf("request line %q is not a method and a target", line)
-	}
-	if _, err := tp.ReadMIMEHeader(); err != nil {
-		return recordedRequest{}, err
-	}
-	return recordedRequest{method: parts[0], target: parts[1]}, nil
 }
 
 // tlsDestination records the TLS server name from each handshake.
