@@ -2383,3 +2383,364 @@ func TestPolicyTargetWriteDenialReportedOnSuccessfulRetry(t *testing.T) {
 		t.Errorf("%s OnDenial context value = %q, want %q", desc, got, wantCtxVal)
 	}
 }
+
+func TestTargetlessIsTarget(t *testing.T) {
+	p := mustPolicy(t)
+	for _, host := range []string{
+		"registry.example.com",
+		"registry.example.com.",
+		"",
+		".",
+		"127.0.0.1",
+		"::1",
+		"93.184.216.34",
+	} {
+		if p.isTarget(host) {
+			t.Errorf("isTarget(%q) on a targetless Policy = true, want false", host)
+		}
+	}
+}
+
+func TestTargetlessDialContext(t *testing.T) {
+	ln := listen(t, "127.0.0.1:0")
+	loopPort := ln.port(t)
+	srv := newDNSServer(t, dnsScript{
+		"loop.callscreen.test.":    {{"127.0.0.1"}},
+		"private.callscreen.test.": {{"10.0.0.1"}},
+		"meta.callscreen.test.":    {{"169.254.169.254"}},
+		"public.callscreen.test.":  {{"93.184.216.34"}},
+	})
+
+	var sawTargetDial atomic.Bool
+	d := &net.Dialer{
+		Resolver: srv.resolver(),
+		ControlContext: func(ctx context.Context, _, _ string, _ syscall.RawConn) error {
+			if targetDialFromContext(ctx) != nil {
+				sawTargetDial.Store(true)
+			}
+			return errStopDial
+		},
+	}
+	p := mustPolicy(t, WithDialer(d))
+
+	deniedCases := []struct {
+		name      string
+		address   string
+		wantAddr  string
+		wantClass Class
+	}{
+		{"loopback hostname", hostPort("loop.callscreen.test.", loopPort), "127.0.0.1", ClassLoopback},
+		{"loopback literal", hostPort("127.0.0.1", loopPort), "127.0.0.1", ClassLoopback},
+		{"private hostname", "private.callscreen.test.:443", "10.0.0.1", ClassPrivate},
+		{"private literal", "10.0.0.1:443", "10.0.0.1", ClassPrivate},
+		{"metadata hostname", "meta.callscreen.test.:443", "169.254.169.254", ClassMetadata},
+		{"metadata literal", "169.254.169.254:443", "169.254.169.254", ClassMetadata},
+	}
+	for _, tt := range deniedCases {
+		t.Run("denies "+tt.name, func(t *testing.T) {
+			conn, err := p.dialContext(context.Background(), "tcp", tt.address)
+			if conn != nil {
+				conn.Close()
+				t.Fatalf(`dialContext("tcp", %q) returned a connection, want a denial`, tt.address)
+			}
+			den := denial(t, `dialContext("tcp", "`+tt.address+`")`, err)
+			if den.Reason != ReasonClass || den.Class != tt.wantClass || den.Addr != netip.MustParseAddr(tt.wantAddr) {
+				t.Errorf(`dialContext("tcp", %q) = Denial{Addr: %v, Class: %v, Reason: %v}, want Addr=%s Class=%v Reason=%v`,
+					tt.address, den.Addr, den.Class, den.Reason, tt.wantAddr, tt.wantClass, ReasonClass)
+			}
+			if got := recordedClasses(p); got != 0 {
+				t.Errorf(`dialContext("tcp", %q) recorded %v, want nothing`, tt.address, classesOf(got))
+			}
+			if got, want := p.permitted(), bit(ClassPublic); got != want {
+				t.Errorf(`dialContext("tcp", %q) permitted = %v, want %v`, tt.address, classesOf(got), classesOf(want))
+			}
+		})
+	}
+	if got := ln.accepted(t); len(got) != 0 {
+		t.Errorf("loopback listener accepted %q during denied dials, want none", got)
+	}
+
+	for _, address := range []string{"public.callscreen.test.:443", "93.184.216.34:443"} {
+		t.Run("permits "+address, func(t *testing.T) {
+			conn, err := p.dialContext(context.Background(), "tcp", address)
+			if conn != nil {
+				conn.Close()
+				t.Fatalf(`dialContext("tcp", %q) returned a connection, want errStopDial`, address)
+			}
+			if !errors.Is(err, errStopDial) {
+				t.Fatalf(`dialContext("tcp", %q) = _, %v, want errStopDial`, address, err)
+			}
+		})
+	}
+	if sawTargetDial.Load() {
+		t.Errorf("targetless dialContext attached a targetDial to the dial context")
+	}
+
+	t.Run("report-only does not wrap conn in targetConn", func(t *testing.T) {
+		var rec denialRecorder
+		rp := mustPolicy(t,
+			WithDialer(&net.Dialer{Resolver: srv.resolver()}),
+			ReportOnly(),
+			rec.option(),
+		)
+		address := hostPort("loop.callscreen.test.", loopPort)
+		conn, err := rp.dialContext(context.Background(), "tcp", address)
+		if err != nil {
+			t.Fatalf(`report-only dialContext("tcp", %q) = _, %v, want a connection`, address, err)
+		}
+		defer conn.Close()
+		if unwrapTargetConn(conn) != nil {
+			t.Errorf(`report-only dialContext("tcp", %q) wrapped connection in *targetConn`, address)
+		}
+		den := rec.only(t, `report-only dialContext("tcp", "`+address+`")`)
+		if den.Reason != ReasonClass || den.Class != ClassLoopback {
+			t.Errorf("OnDenial = Denial{Class: %v, Reason: %v}, want Class=%v Reason=%v", den.Class, den.Reason, ClassLoopback, ReasonClass)
+		}
+		if got := recordedClasses(rp); got != 0 {
+			t.Errorf("report-only dialContext recorded %v, want nothing", classesOf(got))
+		}
+		if got, want := rp.permitted(), bit(ClassPublic); got != want {
+			t.Errorf("report-only dialContext permitted = %v, want %v", classesOf(got), classesOf(want))
+		}
+	})
+}
+
+func TestTargetlessRoundTrip(t *testing.T) {
+	var hits hitCounter
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.hit()
+		io.WriteString(w, lastHopBody)
+	}))
+	t.Cleanup(tlsSrv.Close)
+	tlsPort := serverPort(t, tlsSrv)
+
+	srv := newDNSServer(t, dnsScript{
+		"loop.callscreen.test.":    {{"127.0.0.1"}},
+		"private.callscreen.test.": {{"10.0.0.1"}},
+		"meta.callscreen.test.":    {{"169.254.169.254"}},
+	})
+
+	t.Run("enforcing denies http without dialing", func(t *testing.T) {
+		var hookCalls atomic.Int64
+		d := &net.Dialer{
+			Resolver: srv.resolver(),
+			ControlContext: func(context.Context, string, string, syscall.RawConn) error {
+				hookCalls.Add(1)
+				return errStopDial
+			},
+		}
+		p := mustPolicy(t, WithDialer(d))
+		rt, err := p.Wrap(&http.Transport{})
+		if err != nil {
+			t.Fatalf("Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
+		}
+		req, err := http.NewRequest("GET", "http://example.com/v2/", nil)
+		if err != nil {
+			t.Fatalf(`http.NewRequest("GET", "http://example.com/v2/", nil) = _, %v`, err)
+		}
+		resp, err := rt.RoundTrip(req)
+		if resp != nil {
+			resp.Body.Close()
+			t.Fatalf("RoundTrip(GET http://example.com/v2/) returned a response, want a denial")
+		}
+		den := denial(t, "RoundTrip(GET http://example.com/v2/)", err)
+		if den.Reason != ReasonScheme {
+			t.Errorf("denial reason = %v, want %v", den.Reason, ReasonScheme)
+		}
+		if got := hookCalls.Load(); got != 0 {
+			t.Errorf("dialer hook ran %d times on scheme denial, want 0", got)
+		}
+	})
+
+	t.Run("enforcing denies https to non-public addresses pre-connect", func(t *testing.T) {
+		base, ok := tlsSrv.Client().Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("tlsSrv.Client().Transport is %T, want *http.Transport", tlsSrv.Client().Transport)
+		}
+		base = base.Clone()
+		base.DialContext = nil
+
+		p := mustPolicy(t, WithDialer(&net.Dialer{Resolver: srv.resolver()}))
+		rt, err := p.Wrap(base)
+		if err != nil {
+			t.Fatalf("Wrap(base) = _, %v, want a RoundTripper", err)
+		}
+
+		for _, tc := range []struct {
+			name      string
+			rawURL    string
+			wantClass Class
+		}{
+			{"loopback", "https://" + hostPort("loop.callscreen.test.", tlsPort) + "/v2/", ClassLoopback},
+			{"private", "https://private.callscreen.test./v2/", ClassPrivate},
+			{"metadata", "https://meta.callscreen.test./v2/", ClassMetadata},
+		} {
+			req, err := http.NewRequest("GET", tc.rawURL, nil)
+			if err != nil {
+				t.Fatalf(`http.NewRequest("GET", %q, nil) = _, %v`, tc.rawURL, err)
+			}
+			resp, err := rt.RoundTrip(req)
+			if resp != nil {
+				resp.Body.Close()
+				t.Fatalf("RoundTrip(GET %s) returned a response, want a denial", tc.rawURL)
+			}
+			den := denial(t, "RoundTrip(GET "+tc.rawURL+")", err)
+			if den.Reason != ReasonClass || den.Class != tc.wantClass {
+				t.Errorf("RoundTrip(GET %s) = Denial{Class: %v, Reason: %v}, want Class=%v Reason=%v",
+					tc.rawURL, den.Class, den.Reason, tc.wantClass, ReasonClass)
+			}
+		}
+		hits.wantHits(t, "enforcing targetless https requests", "TLS", 0)
+		if got := recordedClasses(p); got != 0 {
+			t.Errorf("enforcing targetless RoundTrip recorded %v, want nothing", classesOf(got))
+		}
+		if got, want := p.permitted(), bit(ClassPublic); got != want {
+			t.Errorf("enforcing targetless RoundTrip permitted = %v, want %v", classesOf(got), classesOf(want))
+		}
+	})
+
+	t.Run("report-only reports every fresh connection and never records a class", func(t *testing.T) {
+		hits.reset()
+		base, ok := tlsSrv.Client().Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("tlsSrv.Client().Transport is %T, want *http.Transport", tlsSrv.Client().Transport)
+		}
+		base = base.Clone()
+		base.DialContext = nil
+		base.DisableKeepAlives = true
+
+		var rec denialRecorder
+		p := mustPolicy(t,
+			WithDialer(&net.Dialer{Resolver: srv.resolver()}),
+			ReportOnly(),
+			rec.option(),
+		)
+		rt, err := p.Wrap(base)
+		if err != nil {
+			t.Fatalf("Wrap(base) = _, %v, want a RoundTripper", err)
+		}
+
+		for i := range 2 {
+			req, err := http.NewRequest("GET", tlsSrv.URL+"/v2/", nil)
+			if err != nil {
+				t.Fatalf(`request %d: http.NewRequest("GET", %q, nil) = _, %v`, i+1, tlsSrv.URL+"/v2/", err)
+			}
+			resp, err := rt.RoundTrip(req)
+			if err != nil {
+				t.Fatalf("request %d: RoundTrip(GET %s/v2/) = _, %v, want a response", i+1, tlsSrv.URL, err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+
+			if got := recordedClasses(p); got != 0 {
+				t.Errorf("request %d: recorded %v, want nothing", i+1, classesOf(got))
+			}
+			if got, want := p.permitted(), bit(ClassPublic); got != want {
+				t.Errorf("request %d: permitted = %v, want %v", i+1, classesOf(got), classesOf(want))
+			}
+		}
+
+		hits.wantHits(t, "report-only targetless https requests", "TLS", 2)
+		gotDenials := rec.all()
+		if len(gotDenials) != 2 {
+			t.Fatalf("OnDenial recorded %d denials (%v), want 2", len(gotDenials), gotDenials)
+		}
+		for i, d := range gotDenials {
+			if d.Reason != ReasonClass || d.Class != ClassLoopback {
+				t.Errorf("denial %d = Denial{Class: %v, Reason: %v}, want Class=%v Reason=%v",
+					i+1, d.Class, d.Reason, ClassLoopback, ReasonClass)
+			}
+		}
+	})
+}
+
+func TestTargetlessVetoAndFinishTargetRequest(t *testing.T) {
+	p := mustPolicy(t)
+
+	ctx, td := withTargetDial(context.Background())
+	d, err := p.veto(ctx, "127.0.0.1:443")
+	if err != nil {
+		t.Fatalf(`veto(ctx, "127.0.0.1:443") = _, %v, want nil error`, err)
+	}
+	if d == nil || d.Reason != ReasonClass || d.Class != ClassLoopback {
+		t.Fatalf(`veto(ctx, "127.0.0.1:443") = %v, want Denial{Class: %v, Reason: %v}`, d, ClassLoopback, ReasonClass)
+	}
+	if attempt := td.attemptForPeer(netip.MustParseAddr("127.0.0.1")); attempt.bypassed {
+		t.Errorf("veto on targetless Policy set attempt.bypassed = true, want false")
+	}
+	if got := recordedClasses(p); got != 0 {
+		t.Errorf("veto on targetless Policy recorded %v, want nothing", classesOf(got))
+	}
+
+	sc := newStubConn(netip.MustParseAddr("127.0.0.1"))
+	body := &stubBody{}
+	resp, err := p.finishTargetRequest(context.Background(), sc, &http.Response{Body: body})
+	if resp != nil || !sc.closed.Load() || !body.closed.Load() {
+		t.Fatalf("finishTargetRequest(127.0.0.1) on targetless Policy = %v (connClosed=%v, bodyClosed=%v), want nil and both closed",
+			resp, sc.closed.Load(), body.closed.Load())
+	}
+	den := denial(t, "finishTargetRequest(127.0.0.1) on targetless Policy", err)
+	if den.Reason != ReasonClass || den.Class != ClassLoopback {
+		t.Errorf("finishTargetRequest denial = Denial{Class: %v, Reason: %v}, want Class=%v Reason=%v",
+			den.Class, den.Reason, ClassLoopback, ReasonClass)
+	}
+	if got := recordedClasses(p); got != 0 {
+		t.Errorf("finishTargetRequest on targetless Policy recorded %v, want nothing", classesOf(got))
+	}
+	if got, want := p.permitted(), bit(ClassPublic); got != want {
+		t.Errorf("finishTargetRequest on targetless Policy permitted = %v, want %v", classesOf(got), classesOf(want))
+	}
+}
+
+func TestTargetlessProxy(t *testing.T) {
+	proxy := newFakeProxy(t)
+	var hits hitCounter
+	dest := newTLSDestination(t, destName, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.hit()
+		io.WriteString(w, lastHopBody)
+	}))
+	base := dest.transport(t).Clone()
+	base.DialContext = nil
+	base.TLSClientConfig = base.TLSClientConfig.Clone()
+	base.TLSClientConfig.ServerName = destName
+
+	p := mustPolicy(t)
+	rt := wrapWithProxy(t, p, base, proxy.url())
+
+	httpReq, err := http.NewRequest("GET", "http://"+destName+"/v2/", nil)
+	if err != nil {
+		t.Fatalf(`http.NewRequest("GET", "http://%s/v2/", nil) = _, %v`, destName, err)
+	}
+	resp, err := rt.RoundTrip(httpReq)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatalf("proxied RoundTrip(GET http://%s/v2/) returned a response, want a denial", destName)
+	}
+	den := denial(t, "proxied RoundTrip(GET http://"+destName+"/v2/)", err)
+	if den.Reason != ReasonScheme {
+		t.Errorf("proxied http denial reason = %v, want %v", den.Reason, ReasonScheme)
+	}
+	proxy.wantNoRequest(t, "after denied proxied http request")
+
+	httpsURL := "https://" + net.JoinHostPort("127.0.0.1", dest.port(t)) + "/v2/"
+	httpsReq, err := http.NewRequest("GET", httpsURL, nil)
+	if err != nil {
+		t.Fatalf(`http.NewRequest("GET", %q, nil) = _, %v`, httpsURL, err)
+	}
+	resp, err = rt.RoundTrip(httpsReq)
+	if err != nil {
+		t.Fatalf("proxied RoundTrip(GET %s) = _, %v, want a response", httpsURL, err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("reading proxied https response body = _, %v", err)
+	}
+	if got := string(body); got != lastHopBody {
+		t.Errorf("proxied https response body = %q, want %q", got, lastHopBody)
+	}
+	hits.wantHits(t, "proxied https request on targetless Policy", "TLS destination", 1)
+	if got := recordedClasses(p); got != 0 {
+		t.Errorf("proxied https request recorded %v, want nothing", classesOf(got))
+	}
+}

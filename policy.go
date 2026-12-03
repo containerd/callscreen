@@ -18,7 +18,6 @@ package callscreen
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 	"net/url"
@@ -37,7 +36,7 @@ func bit(c Class) classSet { return 1 << (c - 1) }
 func (s classSet) has(c Class) bool { return s&bit(c) != 0 }
 
 // A Policy checks destination addresses and URL schemes against a baseline
-// set by its target.
+// of public addresses over https, optionally extended by a target.
 //
 // One Policy may serve multiple clients.
 type Policy struct {
@@ -45,11 +44,12 @@ type Policy struct {
 	// so a zero Policy permits no class.
 	classes classSet
 
-	// scheme is the scheme baseline, "https" or "http". An http baseline
-	// permits both schemes.
+	// scheme is the target's scheme ("https" or "http"), or "" when no target
+	// is set. Only "http" permits http requests.
 	scheme string
 
-	// target is the caller-supplied target URL. Its scheme sets scheme.
+	// target is the caller-supplied target URL, or nil when WithTarget is
+	// omitted. Its scheme sets scheme.
 	target *url.URL
 
 	// targetID identifies requests and dials to the target.
@@ -88,8 +88,8 @@ type Policy struct {
 	dialerSupplied bool
 }
 
-// New builds a Policy and returns an error if any option is invalid or
-// WithTarget is absent.
+// New builds a Policy and returns an error if any option is invalid.
+// Omitting WithTarget permits only ClassPublic over https.
 func New(opts ...Option) (*Policy, error) {
 	var c config
 	for _, opt := range opts {
@@ -97,18 +97,17 @@ func New(opts ...Option) (*Policy, error) {
 			return nil, err
 		}
 	}
-	if c.target == nil {
-		return nil, errors.New("callscreen: New: WithTarget required")
-	}
 	p := &Policy{
 		classes: bit(ClassPublic),
-		scheme:  c.target.Scheme,
-		target:  c.target,
 	}
-	p.targetID = newTargetID(c.target)
-	if p.targetID.addr.IsValid() {
-		// An address literal can be classified at construction.
-		p.recorded = bit(Classify(p.targetID.addr))
+	if c.target != nil {
+		p.scheme = c.target.Scheme
+		p.target = c.target
+		p.targetID = newTargetID(c.target)
+		if p.targetID.addr.IsValid() {
+			// An address literal can be classified at construction.
+			p.recorded = bit(Classify(p.targetID.addr))
+		}
 	}
 	p.dialer = c.dialer
 	p.dialerSupplied = c.dialer != nil

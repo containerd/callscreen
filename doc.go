@@ -35,7 +35,8 @@
 //
 // Destinations are classified by their IP address. A policy can be set
 // permitting a client to reach destinations of a particular class. The baseline
-// policy permits public addresses, plus the target's address classes.
+// policy permits public addresses. Passing [WithTarget] adds the target's
+// address class.
 //
 //	                      destination
 //	baseline        pub  priv  loop  link  cgnat  meta  test  resv
@@ -63,9 +64,10 @@
 //
 // # Choosing a baseline
 //
-// [New] requires [WithTarget], which sets the scheme baseline from the target
-// URL. An address-literal target adds its class: http://127.0.0.1:5000 permits
-// loopback and public addresses over http or https.
+// Omitting [WithTarget] permits only [ClassPublic] over https. Passing
+// [WithTarget] sets the scheme baseline from the target URL and adds the
+// target's address class: http://127.0.0.1:5000 permits loopback and public
+// addresses over http or https.
 //
 // # Where the checks run
 //

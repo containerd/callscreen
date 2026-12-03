@@ -105,6 +105,9 @@ func TestCheckScheme(t *testing.T) {
 		addr      netip.Addr
 		permitted bool
 	}{
+		{"no target permits https", nil, "https://example.com/v2/", addr, true},
+		{"no target denies http", nil, "http://example.com/v2/", addr, false},
+		{"an unsupported scheme is denied without a target", nil, "ftp://example.com/x", addr, false},
 		{"https target permits https", []Option{WithTarget("https://example.com")}, "https://example.com/v2/", addr, true},
 		{"https target denies http", []Option{WithTarget("https://example.com")}, "http://example.com/v2/", addr, false},
 		{"http target permits http", []Option{WithTarget("http://example.com:5000")}, "http://example.com/v2/", addr, true},

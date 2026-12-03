@@ -175,7 +175,7 @@ func (p *Policy) veto(ctx context.Context, address string) (*Denial, error) {
 		bypass := func() bool {
 			p.mu.Lock()
 			defer p.mu.Unlock()
-			bypass := p.classes != 0 && p.recorded == 0
+			bypass := p.classes != 0 && p.targetID.name != "" && p.recorded == 0
 			td.recordAttempt(addr, bypass)
 			return bypass
 		}()

@@ -206,7 +206,7 @@ func (p *Policy) finishTargetRequest(ctx context.Context, conn net.Conn, resp *h
 	class := Classify(ap.Addr())
 
 	p.mu.Lock()
-	if p.classes != 0 && p.recorded == 0 {
+	if p.classes != 0 && p.targetID.name != "" && p.recorded == 0 {
 		p.recorded = bit(class)
 	}
 	perm := p.classes | p.recorded

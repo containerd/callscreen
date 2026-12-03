@@ -16,7 +16,12 @@
 
 package callscreen
 
-import "testing"
+import (
+	"context"
+	"net"
+	"net/netip"
+	"testing"
+)
 
 // New rejects each case's options with an error and a nil Policy.
 func TestNewConstructionErrors(t *testing.T) {
@@ -54,8 +59,8 @@ func TestNewConstructionErrors(t *testing.T) {
 		name: "a target that does not parse",
 		opts: []Option{WithTarget("https://[::1")},
 	}, {
-		name: "no target",
-		opts: nil,
+		name: "an empty target",
+		opts: []Option{WithTarget("")},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -121,6 +126,8 @@ func TestNewAccepts(t *testing.T) {
 		name string
 		opts []Option
 	}{
+		{"no options", nil},
+		{"options without a target", []Option{WithDialer(&net.Dialer{}), ReportOnly(), OnDenial(func(context.Context, *Denial) {})}},
 		{"an https target", []Option{WithTarget("https://registry.example.com")}},
 		{"an http target on a port", []Option{WithTarget("http://127.0.0.1:5000")}},
 		{"a target with a path and a trailing dot", []Option{WithTarget("https://registry.example.com./v2/")}},
@@ -140,18 +147,22 @@ func TestNewAccepts(t *testing.T) {
 	}
 }
 
-// The baseline is public addresses plus the class of an address-literal
-// target, with the target's scheme.
+// A policy starts with public addresses and an empty scheme baseline.
+// WithTarget sets the scheme baseline and adds an address-literal target's
+// class.
 func TestNewBaseline(t *testing.T) {
 	tests := []struct {
-		name       string
-		opts       []Option
-		wantScheme string
-		wantIn     []Class
-		wantOut    []Class
+		name         string
+		opts         []Option
+		wantScheme   string
+		wantRecorded classSet
+		wantTargetID targetID
+		wantIn       []Class
+		wantOut      []Class
 	}{
-		{"an http address-literal target", []Option{WithTarget("http://127.0.0.1:5000")}, "http", []Class{ClassPublic, ClassLoopback}, []Class{ClassPrivate, ClassLinkLocal, ClassCarrierNAT, ClassMetadata, ClassTesting, ClassReserved}},
-		{"an https hostname target", []Option{WithTarget("https://registry.example.com")}, "https", []Class{ClassPublic}, []Class{ClassPrivate, ClassLoopback, ClassLinkLocal, ClassCarrierNAT, ClassMetadata, ClassTesting, ClassReserved}},
+		{"no target", nil, "", 0, targetID{}, []Class{ClassPublic}, []Class{ClassPrivate, ClassLoopback, ClassLinkLocal, ClassCarrierNAT, ClassMetadata, ClassTesting, ClassReserved}},
+		{"an http address-literal target", []Option{WithTarget("http://127.0.0.1:5000")}, "http", bit(ClassLoopback), targetID{addr: netip.MustParseAddr("127.0.0.1")}, []Class{ClassPublic, ClassLoopback}, []Class{ClassPrivate, ClassLinkLocal, ClassCarrierNAT, ClassMetadata, ClassTesting, ClassReserved}},
+		{"an https hostname target", []Option{WithTarget("https://registry.example.com")}, "https", 0, targetID{name: "registry.example.com"}, []Class{ClassPublic}, []Class{ClassPrivate, ClassLoopback, ClassLinkLocal, ClassCarrierNAT, ClassMetadata, ClassTesting, ClassReserved}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,6 +170,18 @@ func TestNewBaseline(t *testing.T) {
 
 			if err != nil {
 				t.Fatalf("New() with %s = _, %v, want no error", tt.name, err)
+			}
+			if p.classes != bit(ClassPublic) {
+				t.Errorf("New() with %s: classes = %v, want %v", tt.name, classesOf(p.classes), classesOf(bit(ClassPublic)))
+			}
+			if p.recorded != tt.wantRecorded {
+				t.Errorf("New() with %s: recorded = %v, want %v", tt.name, classesOf(p.recorded), classesOf(tt.wantRecorded))
+			}
+			if p.targetID != tt.wantTargetID {
+				t.Errorf("New() with %s: targetID = %+v, want %+v", tt.name, p.targetID, tt.wantTargetID)
+			}
+			if wantNilTarget := tt.wantTargetID == (targetID{}); (p.target == nil) != wantNilTarget {
+				t.Errorf("New() with %s: target == nil is %v, want %v", tt.name, p.target == nil, wantNilTarget)
 			}
 			if p.scheme != tt.wantScheme {
 				t.Errorf("New() with %s: scheme baseline = %q, want %q", tt.name, p.scheme, tt.wantScheme)
