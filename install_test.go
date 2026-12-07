@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -27,6 +28,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -607,5 +609,154 @@ func TestWrapForwardsCloseIdleConnections(t *testing.T) {
 	case <-closed:
 	case <-time.After(10 * time.Second):
 		t.Errorf("client.CloseIdleConnections(): the server saw no connection close within 10s, want the call reaching the wrapper's transport")
+	}
+}
+
+func TestWrapRejectsPlan9(t *testing.T) {
+	prev := goos
+	goos = "plan9"
+	t.Cleanup(func() { goos = prev })
+
+	p := mustPolicy(t, WithTarget("https://registry.example.com"))
+
+	got, err := p.Wrap(&http.Transport{})
+
+	if err == nil {
+		t.Fatalf("Wrap(&http.Transport{}) on plan9 = %v, nil, want an unsupported-platform error", got)
+	}
+	if got != nil {
+		t.Errorf("Wrap(&http.Transport{}) on plan9 = %v, %v, want a nil RoundTripper alongside the error", got, err)
+	}
+	if !strings.Contains(err.Error(), "plan9") || !strings.Contains(err.Error(), "ControlContext") {
+		t.Errorf("Wrap(&http.Transport{}) on plan9 error = %q, want mention of plan9 and ControlContext", err)
+	}
+}
+
+func TestWrapRejectsUninitializedPolicy(t *testing.T) {
+	tests := []struct {
+		name string
+		wrap func() (http.RoundTripper, error)
+	}{
+		{
+			name: "zero-value Policy",
+			wrap: func() (http.RoundTripper, error) {
+				var p Policy
+				return p.Wrap(&http.Transport{})
+			},
+		},
+		{
+			name: "nil Policy",
+			wrap: func() (http.RoundTripper, error) {
+				return (*Policy)(nil).Wrap(&http.Transport{})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.wrap()
+
+			if err == nil {
+				t.Fatalf("Wrap(&http.Transport{}) on %s = %v, nil, want an error", tt.name, got)
+			}
+			if got != nil {
+				t.Errorf("Wrap(&http.Transport{}) on %s = %v, %v, want a nil RoundTripper alongside the error", tt.name, got, err)
+			}
+			if !strings.Contains(err.Error(), "callscreen.New()") {
+				t.Errorf("Wrap(&http.Transport{}) on %s error = %q, want mention of callscreen.New()", tt.name, err)
+			}
+		})
+	}
+}
+
+// shallowCopyPolicy returns a value copy of *p without triggering go vet's
+// copylocks check.
+func shallowCopyPolicy(p *Policy) *Policy {
+	src := reflect.ValueOf(p).Elem()
+	dst := reflect.New(src.Type()).Elem()
+	dst.Set(src)
+	return dst.Addr().Interface().(*Policy)
+}
+
+func TestWrapRejectsCopiedPolicy(t *testing.T) {
+	t.Run("before first use", func(t *testing.T) {
+		p := mustPolicy(t, WithTarget("http://127.0.0.1"))
+		cp := shallowCopyPolicy(p)
+
+		got, err := cp.Wrap(&http.Transport{})
+
+		if err == nil {
+			t.Fatalf("Wrap(&http.Transport{}) on a copied Policy before first use = %v, nil, want an error", got)
+		}
+		if got != nil {
+			t.Errorf("Wrap(&http.Transport{}) on a copied Policy before first use = %v, %v, want a nil RoundTripper alongside the error", got, err)
+		}
+		if !strings.Contains(err.Error(), "copied") {
+			t.Errorf("Wrap(&http.Transport{}) on a copied Policy before first use error = %q, want mention of copied", err)
+		}
+	})
+
+	t.Run("after first use", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		t.Cleanup(srv.Close)
+		p := mustPolicy(t, WithTarget("http://127.0.0.1"))
+		rt := mustWrap(t, p)
+		resp, err := (&http.Client{Transport: rt}).Get(srv.URL)
+		if err != nil {
+			t.Fatalf("client.Get(%q) = _, %v, want a response", srv.URL, err)
+		}
+		resp.Body.Close()
+
+		cp := shallowCopyPolicy(p)
+
+		got, err := cp.Wrap(&http.Transport{})
+
+		if err == nil {
+			t.Fatalf("Wrap(&http.Transport{}) on a copied Policy after first use = %v, nil, want an error", got)
+		}
+		if got != nil {
+			t.Errorf("Wrap(&http.Transport{}) on a copied Policy after first use = %v, %v, want a nil RoundTripper alongside the error", got, err)
+		}
+		if !strings.Contains(err.Error(), "copied") {
+			t.Errorf("Wrap(&http.Transport{}) on a copied Policy after first use error = %q, want mention of copied", err)
+		}
+	})
+}
+
+func TestWrapReusesOriginalPolicyAcrossTransports(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	p := mustPolicy(t, WithTarget("http://127.0.0.1"))
+
+	rt1, err := p.Wrap(&http.Transport{})
+	if err != nil {
+		t.Fatalf("first Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
+	}
+	rt2, err := p.Wrap(&http.Transport{})
+	if err != nil {
+		t.Fatalf("second Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
+	}
+
+	for i, rt := range []http.RoundTripper{rt1, rt2} {
+		client := &http.Client{Transport: rt}
+		resp, err := client.Get(srv.URL)
+		if err != nil {
+			t.Fatalf("transport %d: client.Get(%q) = _, %v, want a response", i+1, srv.URL, err)
+		}
+		resp.Body.Close()
+
+		const denied = "http://10.1.2.3/"
+		desc := fmt.Sprintf("transport %d client.Get(%s)", i+1, denied)
+		resp, err = client.Get(denied)
+		if err == nil {
+			resp.Body.Close()
+			t.Fatalf("%s = a response, nil, want the private destination denied", desc)
+		}
+		d := denial(t, desc, err)
+		if got, want := d.Reason, ReasonClass; got != want {
+			t.Errorf("%s denial reason = %v, want %v", desc, got, want)
+		}
+		if got, want := d.Addr, netip.MustParseAddr("10.1.2.3"); got != want {
+			t.Errorf("%s denial Addr = %v, want %v", desc, got, want)
+		}
 	}
 }

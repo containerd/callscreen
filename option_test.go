@@ -18,8 +18,10 @@ package callscreen
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -117,6 +119,48 @@ func TestWithTargetErrorRedactsTheURL(t *testing.T) {
 				t.Fatalf("New() with %s = %v, nil, want an error", tt.name, p)
 			}
 			wantRedacted(t, "New() with "+tt.name, err, secret, tt.parts...)
+		})
+	}
+}
+
+// WithTarget returns a fixed error string when the target URL fails to parse.
+func TestWithTargetParseError(t *testing.T) {
+	const (
+		password = "target-password"
+		token    = "target-token"
+		wantErr  = "callscreen: WithTarget: invalid target URL"
+	)
+	tests := []struct {
+		name   string
+		rawURL string
+	}{{
+		name:   "unclosed IPv6 bracket",
+		rawURL: "https://user:" + password + "@[::1/v2/?token=" + token,
+	}, {
+		name:   "control character in path",
+		rawURL: "https://user:" + password + "@registry.example.com/v2/\x7f?token=" + token,
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := New(WithTarget(tt.rawURL))
+			if err == nil {
+				t.Fatalf("New(WithTarget(%q)) = %v, nil, want an error", tt.rawURL, p)
+			}
+			if p != nil {
+				t.Errorf("New(WithTarget(%q)) = %v, %v, want a nil Policy alongside the error", tt.rawURL, p, err)
+			}
+			if got := err.Error(); got != wantErr {
+				t.Errorf("New(WithTarget(%q)) error = %q, want %q", tt.rawURL, got, wantErr)
+			}
+			if strings.Contains(err.Error(), password) {
+				t.Errorf("New(WithTarget(%q)) error %q leaked password", tt.rawURL, err)
+			}
+			if strings.Contains(err.Error(), token) {
+				t.Errorf("New(WithTarget(%q)) error %q leaked query token", tt.rawURL, err)
+			}
+			if unwrapped := errors.Unwrap(err); unwrapped != nil {
+				t.Errorf("errors.Unwrap(err) = %v, want nil", unwrapped)
+			}
 		})
 	}
 }

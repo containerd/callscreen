@@ -178,7 +178,9 @@ base.Proxy = nil
   delivery of the request.
 - A request that the transport's `Proxy` function sends to a proxy receives
   the scheme check only. The policy does not check the proxy's address or the
-  destination's address.
+  destination's address. With a custom `Proxy` function, callscreen calls it
+  for each request. A proxied HTTP/2 request can reuse a tunnel opened through
+  a previously selected proxy for the same host and port.
 - When a DNS name has records for both permitted and denied addresses, the
   dialer tries each address in order and can connect to a permitted one.
 - `Wrap` accepts only a non-nil `*http.Transport`. Apply `http.RoundTripper`
@@ -196,6 +198,11 @@ base.Proxy = nil
   net/http's built-in support: HTTP/2 is on for a transport without a custom
   dialer or TLS config, and a transport with one needs `ForceAttemptHTTP2` set
   to true or HTTP/2 in its `Protocols` field.
+- In Go 1.27.0, when the policy permits `http` and the caller enables
+  unencrypted HTTP/2 with HTTP/1 disabled, an `https` request can reuse a
+  cleartext connection opened for the same hostname and port. An `https`-only
+  policy rejects the `http` request that would open that connection. Go's
+  default client leaves cleartext HTTP/2 disabled.
 - `Denial.Error` redacts URL passwords and query parameter values. The
   `*url.Error` returned by `http.Client.Do` retains query parameter values in
   `url.Error.URL`.

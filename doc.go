@@ -134,7 +134,10 @@
 // nil Proxy field sends every request directly.
 //
 // Direct and proxied requests use separate connection pools. A direct request
-// never reuses a connection opened through a proxy.
+// never reuses a connection opened through a proxy. When a custom Proxy
+// function selects different proxies across requests, callscreen calls it for
+// each request. net/http can reuse a proxied HTTP/2 tunnel opened through a
+// previously selected proxy for the same host and port.
 //
 // # Installing into an existing transport
 //
@@ -142,6 +145,9 @@
 // requests and one for proxied requests, and installs policy checks on both.
 // It preserves the caller's TLS configuration, timeouts, and HTTP/2
 // settings. Requests must use the returned RoundTripper to receive the checks.
+// Callers can reuse the [*Policy] returned by [New] across multiple
+// [Policy.Wrap] calls for different transports or clients, or call [New] for
+// each independent policy.
 // The returned [http.RoundTripper] implements CloseIdleConnections to close
 // idle connections in both cloned pools. [http.Client.CloseIdleConnections]
 // calls it when it is the client's transport or when a wrapping RoundTripper
@@ -163,6 +169,9 @@
 //
 // Wrap returns an error for:
 //
+//   - Plan 9, where Go's TCP dialer does not call ControlContext.
+//   - A nil or zero-value [Policy] not created by [New].
+//   - A value copy of a [Policy].
 //   - A value other than a non-nil [*http.Transport]. [http.RoundTripper]
 //     decorators such as tracing or metrics wrappers must wrap the
 //     [http.RoundTripper] returned by [Policy.Wrap].
@@ -181,6 +190,12 @@
 // transport without a custom dialer or TLS config. On a transport with one, set
 // ForceAttemptHTTP2, or set Protocols to include HTTP/2 (see
 // [http.Transport.ForceAttemptHTTP2]).
+//
+// In Go 1.27.0, when the policy permits http and the caller configures
+// [http.Transport.Protocols] for unencrypted HTTP/2 with HTTP/1 disabled, an
+// https request can reuse a cleartext HTTP/2 connection opened for the same
+// hostname and port. An https-only policy rejects the http request that would
+// open that connection. Go's default client leaves unencrypted HTTP/2 disabled.
 //
 // # Denials
 //
