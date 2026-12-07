@@ -98,24 +98,29 @@ func TestClassify(t *testing.T) {
 
 		// Metadata entries take precedence over broader matching
 		// prefixes.
-		{"169.254.0.23", ClassMetadata},    // inside link-local
-		{"169.254.42.42", ClassMetadata},   // inside link-local
-		{"169.254.169.254", ClassMetadata}, // inside link-local
-		{"169.254.170.2", ClassMetadata},   // inside link-local
-		{"169.254.170.23", ClassMetadata},  // inside link-local
-		{"168.63.129.16", ClassMetadata},   // otherwise public
-		{"100.100.100.200", ClassMetadata}, // inside carrier NAT
-		{"192.0.0.192", ClassMetadata},     // inside reserved
-		{"fd00:42::42", ClassMetadata},     // inside private
-		{"fd00:ec2::23", ClassMetadata},    // inside private
-		{"fd00:ec2::254", ClassMetadata},   // inside private
-		{"fd20:ce::254", ClassMetadata},    // inside private
+		{"169.254.0.23", ClassMetadata},       // inside link-local
+		{"169.254.42.42", ClassMetadata},      // inside link-local
+		{"169.254.169.252", ClassMetadata},    // inside link-local
+		{"169.254.169.254", ClassMetadata},    // inside link-local
+		{"169.254.170.2", ClassMetadata},      // inside link-local
+		{"169.254.170.23", ClassMetadata},     // inside link-local
+		{"168.63.129.16", ClassMetadata},      // otherwise public
+		{"100.100.100.200", ClassMetadata},    // inside carrier NAT
+		{"192.0.0.192", ClassMetadata},        // inside reserved
+		{"fd00:42::42", ClassMetadata},        // inside private
+		{"fd00:c1::a9fe:a9fe", ClassMetadata}, // inside private
+		{"fd00:ec2::23", ClassMetadata},       // inside private
+		{"fd00:ec2::254", ClassMetadata},      // inside private
+		{"fd00:a9fe:a9fe::1", ClassMetadata},  // inside private
+		{"fd20:ce::254", ClassMetadata},       // inside private
+		{"fe80::a9fe:a9fe", ClassMetadata},    // inside link-local
 
 		// Neighbors stay in the wider class.
 		{"169.254.0.22", ClassLinkLocal},
 		{"169.254.0.24", ClassLinkLocal},
 		{"169.254.42.41", ClassLinkLocal},
 		{"169.254.42.43", ClassLinkLocal},
+		{"169.254.169.251", ClassLinkLocal},
 		{"169.254.169.253", ClassLinkLocal},
 		{"169.254.170.1", ClassLinkLocal},
 		{"169.254.170.3", ClassLinkLocal},
@@ -124,9 +129,15 @@ func TestClassify(t *testing.T) {
 		{"100.100.100.201", ClassCarrierNAT},
 		{"fd00:42::41", ClassPrivate},
 		{"fd00:42::43", ClassPrivate},
+		{"fd00:c1::a9fe:a9fd", ClassPrivate},
+		{"fd00:c1::a9fe:a9ff", ClassPrivate},
 		{"fd00:ec2::22", ClassPrivate},
 		{"fd00:ec2::24", ClassPrivate},
 		{"fd00:ec2::253", ClassPrivate},
+		{"fd00:a9fe:a9fe::", ClassPrivate},
+		{"fd00:a9fe:a9fe::2", ClassPrivate},
+		{"fe80::a9fe:a9fd", ClassLinkLocal},
+		{"fe80::a9fe:a9ff", ClassLinkLocal},
 
 		{"192.0.2.1", ClassTesting},
 		{"198.51.100.1", ClassTesting},
@@ -218,6 +229,7 @@ func TestClassifyStripsZone(t *testing.T) {
 		{"fe80::1%1", ClassLinkLocal},
 		{"ff02::1%eth0", ClassReserved},
 		{"fd00:ec2::254%eth0", ClassMetadata},
+		{"fe80::a9fe:a9fe%eth0", ClassMetadata},
 		{"::ffff:127.0.0.1%eth0", ClassLoopback}, // zone stripped before the address is unwrapped
 	}
 	for _, tt := range tests {
@@ -244,6 +256,11 @@ func TestClassifyUnwrapsEmbeddedIPv4(t *testing.T) {
 		{"::ffff:10.0.0.1", ClassPrivate},
 		{"64:ff9b::a00:1", ClassPrivate},
 		{"2002:a00:1::", ClassPrivate},
+
+		// These addresses encode 169.254.169.252.
+		{"::ffff:169.254.169.252", ClassMetadata},
+		{"64:ff9b::a9fe:a9fc", ClassMetadata},
+		{"2002:a9fe:a9fc::", ClassMetadata},
 
 		// These addresses encode 169.254.169.254.
 		{"::ffff:169.254.169.254", ClassMetadata},

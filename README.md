@@ -165,6 +165,12 @@ base.Proxy = nil
   connections across every prefix in that class (including `10.0.0.0/8`,
   `192.168.0.0/16`, and `fec0::/10`). Other non-public classes such as
   `loopback` remain denied.
+- Address classification unwraps the well-known NAT64 prefix (`64:ff9b::/96`).
+  A network-specific NAT64 prefix ([RFC 6052 section
+  3.4](https://www.rfc-editor.org/rfc/rfc6052.html#section-3.4)) is classified
+  by its IPv6 prefix and can translate to an IPv4 destination in a different
+  class. A deployment using such a prefix should enforce destination
+  restrictions at its translator.
 - A request that the transport's `Proxy` function sends to a proxy receives
   the scheme check only. The policy does not check the proxy's address or the
   destination's address.

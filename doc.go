@@ -54,7 +54,12 @@
 // 10.0.0.0/8 and 192.168.0.0/16. Other non-public classes such as
 // [ClassLoopback] remain denied.
 //
-// [Classify] reports an address's [Class].
+// [Classify] reports an address's [Class]. It unwraps the well-known NAT64
+// prefix (64:ff9b::/96) and classifies the embedded IPv4 address. A
+// network-specific NAT64 prefix (RFC 6052 section 3.4) is classified by its
+// IPv6 prefix and can translate to an IPv4 destination in a different class. A
+// deployment using a network-specific NAT64 prefix should enforce destination
+// restrictions at its translator.
 //
 // # Scheme
 //
