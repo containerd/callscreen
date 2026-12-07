@@ -171,6 +171,11 @@ base.Proxy = nil
   by its IPv6 prefix and can translate to an IPv4 destination in a different
   class. A deployment using such a prefix should enforce destination
   restrictions at its translator.
+- For a hostname target, the policy learns the target's address class from the
+  first direct request that receives an HTTP response. Two concurrent requests
+  to the target can send data to different peers before one response
+  establishes the class. A later `ErrDenied` on the other response can follow
+  delivery of the request.
 - A request that the transport's `Proxy` function sends to a proxy receives
   the scheme check only. The policy does not check the proxy's address or the
   destination's address.

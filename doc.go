@@ -104,17 +104,20 @@
 // target pass the check before connect so [net.Dialer] can try each resolved
 // address. Failed name lookups, failed connection attempts, TLS handshake or
 // certificate failures, HTTP response errors, and proxied requests leave the
-// target's class unrecorded. If a concurrent request to the target records
-// another class first, enforcing mode rejects further writes on the bypassed
-// connection, and the policy checks the peer address against the baseline when
-// the response returns, closing the connection and response body when the
-// denial is enforced.
+// target's class unrecorded. Two concurrent requests to the target can send
+// data to different peers before one response establishes the class. If one
+// request records a class first, enforcing mode rejects further writes on the
+// other bypassed connection, and the policy checks the peer address against
+// the baseline when the response returns, closing the connection and response
+// body when the denial is enforced. A resulting [ErrDenied] on that response
+// can follow delivery of the request.
 //
 // Later attempts are checked against the baseline before connect.
 //
 // Target matching ignores the port. Hostnames are compared after ASCII
-// lowercasing and removal of one trailing dot. An internationalized target name
-// is converted to Punycode as net/http converts a request host:
+// lowercasing, preserving any trailing DNS root dot: registry.example and
+// registry.example. are distinct targets. An internationalized target name is
+// converted to Punycode as net/http converts a request host:
 // münchen.example.com and xn--mnchen-3ya.example.com are the same target.
 //
 // # Proxies

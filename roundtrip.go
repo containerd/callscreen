@@ -191,16 +191,28 @@ func closeReqBody(req *http.Request) {
 }
 
 // finishTargetRequest records the peer address's class when the policy has a
-// baseline and the target does not have a recorded class. If the peer's class
-// is outside the permitted set, finishTargetRequest passes the denial to decide
+// baseline and the target does not have a recorded class. If conn is nil or
+// its peer address cannot be extracted, finishTargetRequest closes any
+// available connection and resp.Body and returns an error in enforcing mode,
+// or returns resp unchanged in report-only mode. If the peer's class is
+// outside the permitted set, finishTargetRequest passes the denial to decide
 // and closes conn and resp.Body when decide enforces the denial. In report-only
 // mode, finishTargetRequest calls decide at most once per bypassed connection.
 func (p *Policy) finishTargetRequest(ctx context.Context, conn net.Conn, resp *http.Response) (*http.Response, error) {
 	if conn == nil {
+		if !p.reportOnly {
+			_ = resp.Body.Close()
+			return nil, errors.New("callscreen: RoundTrip: missing peer connection for target response")
+		}
 		return resp, nil
 	}
 	ap, ok := peerAddrPort(conn.RemoteAddr())
 	if !ok {
+		if !p.reportOnly {
+			closeConn(conn)
+			_ = resp.Body.Close()
+			return nil, errors.New("callscreen: RoundTrip: unavailable peer address for target response")
+		}
 		return resp, nil
 	}
 	class := Classify(ap.Addr())
