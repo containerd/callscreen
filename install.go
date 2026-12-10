@@ -20,10 +20,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 )
+
+// goos is overridden in tests to exercise unsupported-platform checks.
+var goos = runtime.GOOS
 
 // Wrap returns a RoundTripper that applies the policy to requests made through
 // rt. rt must be a non-nil *http.Transport.
+//
+// Callers can reuse the *Policy returned by [New] to wrap multiple transports
+// or clients, or call [New] for each independent policy.
 //
 // Wrap clones the transport twice and preserves its configuration, including
 // TLS and HTTP/2, with the library's dialing installed. Direct and proxied
@@ -37,6 +44,10 @@ import (
 //
 // Wrap returns an error in these cases:
 //
+//   - The program runs on Plan 9, where Go's TCP dialer does not call
+//     ControlContext.
+//   - p is nil or a zero-value Policy not created by [New].
+//   - p is a value copy of a Policy.
 //   - rt is nil or is not an *http.Transport. Wrap does not unwrap other
 //     RoundTrippers to find a transport.
 //   - The transport has DialTLSContext or DialTLS set. These functions bypass
@@ -47,6 +58,15 @@ import (
 //     shares those handlers. Their pools may contain connections dialed
 //     without the policy's checks.
 func (p *Policy) Wrap(rt http.RoundTripper) (http.RoundTripper, error) {
+	if goos == "plan9" {
+		return nil, errors.New("callscreen: Wrap: unsupported on plan9: net.Dialer does not call ControlContext")
+	}
+	if p == nil || p.self == nil {
+		return nil, errors.New("callscreen: Wrap: uninitialized policy; use callscreen.New()")
+	}
+	if p.self != p {
+		return nil, errors.New("callscreen: Wrap: policy must not be copied by value")
+	}
 	t, ok := rt.(*http.Transport)
 	if !ok {
 		return nil, fmt.Errorf("callscreen: Wrap: %T must be an *http.Transport", rt)

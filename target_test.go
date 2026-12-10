@@ -644,9 +644,13 @@ func TestPolicyIsTarget(t *testing.T) {
 		{"same name", "https://registry.example.com", "registry.example.com", true},
 		{"ascii case", "https://registry.example.com", "Registry.Example.COM", true},
 		{"target in mixed case", "https://Registry.Example.COM", "registry.example.com", true},
-		{"trailing dot on the host", "https://registry.example.com", "registry.example.com.", true},
-		{"trailing dot on the target", "https://registry.example.com.", "registry.example.com", true},
+		{"same rooted name", "https://registry.example.com.", "registry.example.com.", true},
+		{"rooted ascii case", "https://registry.example.com.", "Registry.Example.COM.", true},
+		{"rooted target in mixed case", "https://Registry.Example.COM.", "registry.example.com.", true},
+		{"trailing dot on the host", "https://registry.example.com", "registry.example.com.", false},
+		{"trailing dot on the target", "https://registry.example.com.", "registry.example.com", false},
 		{"port on the target", "https://registry.example.com:5000", "registry.example.com", true},
+		{"port on rooted target", "https://registry.example.com.:5000", "registry.example.com.", true},
 		{"another name", "https://registry.example.com", "evil.example.com", false},
 		{"a longer name", "https://registry.example.com", "registry.example.com.evil.test", false},
 		{"a suffix of the name", "https://registry.example.com", "example.com", false},
@@ -657,6 +661,9 @@ func TestPolicyIsTarget(t *testing.T) {
 		{"the target as a subdomain suffix, host rooted", "https://registry.example.com", "evil.registry.example.com.", false},
 		{"two trailing dots", "https://registry.example.com", "registry.example.com..", false},
 		{"unicode target against punycode", "https://münchen.example.com", "xn--mnchen-3ya.example.com", true},
+		{"unicode rooted target against rooted punycode", "https://münchen.example.com.", "xn--mnchen-3ya.example.com.", true},
+		{"unicode rooted target against unrooted punycode", "https://münchen.example.com.", "xn--mnchen-3ya.example.com", false},
+		{"unicode unrooted target against rooted punycode", "https://münchen.example.com", "xn--mnchen-3ya.example.com.", false},
 		// idna.Lookup rejects "_", so the host keeps U+212A and must not match.
 		{"a non-ascii letter that lowercases to ascii", "http://kelvin_x.example.com", "\u212Aelvin_x.example.com", false},
 		// Address literals are compared after normalization.
@@ -677,6 +684,84 @@ func TestPolicyIsTarget(t *testing.T) {
 			if got := p.isTarget(tt.host); got != tt.want {
 				t.Errorf("isTarget(%q) with target %q = %v, want %v", tt.host, tt.target, got, tt.want)
 			}
+		})
+	}
+}
+
+func TestPolicyTargetTrailingDotSpellingCannotEstablishBaseline(t *testing.T) {
+	tests := []struct {
+		name      string
+		target    string
+		alternate string
+		matching  string
+	}{
+		{
+			name:      "unrooted target rejects rooted spelling",
+			target:    "http://registry.callscreen.test",
+			alternate: "registry.callscreen.test.",
+			matching:  "registry.callscreen.test",
+		},
+		{
+			name:      "rooted target rejects unrooted spelling",
+			target:    "http://registry.callscreen.test.",
+			alternate: "registry.callscreen.test",
+			matching:  "registry.callscreen.test.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var hits hitCounter
+			httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.hit()
+				io.WriteString(w, lastHopBody)
+			}))
+			t.Cleanup(httpSrv.Close)
+			port := serverPort(t, httpSrv)
+			srv := newDNSServer(t, dnsScript{
+				"registry.callscreen.test.": {{"127.0.0.1"}},
+			})
+			p := mustPolicy(t, WithTarget(tt.target), WithDialer(&net.Dialer{Resolver: srv.resolver()}))
+			rt, err := p.Wrap(&http.Transport{})
+			if err != nil {
+				t.Fatalf("Wrap(&http.Transport{}) = _, %v, want a RoundTripper", err)
+			}
+
+			altURL := "http://" + hostPort(tt.alternate, port) + "/v2/"
+			altReq, err := http.NewRequest("GET", altURL, nil)
+			if err != nil {
+				t.Fatalf(`http.NewRequest("GET", %q, nil) = _, %v, want a request`, altURL, err)
+			}
+			resp, err := rt.RoundTrip(altReq)
+			if resp != nil {
+				resp.Body.Close()
+				t.Fatalf("RoundTrip(GET %s) with target %q returned a response, want a denial", altURL, tt.target)
+			}
+			d := denial(t, "RoundTrip(GET "+altURL+") with target "+tt.target, err)
+			if got, want := d.Reason, ReasonClass; got != want {
+				t.Errorf("RoundTrip(GET %s) denial reason = %v, want %v", altURL, got, want)
+			}
+			if got, want := d.Class, ClassLoopback; got != want {
+				t.Errorf("RoundTrip(GET %s) denial Class = %v, want %v", altURL, got, want)
+			}
+			if got := recordedClasses(p); got != 0 {
+				t.Errorf("RoundTrip(GET %s) recorded %v, want nothing", altURL, classesOf(got))
+			}
+			hits.wantHits(t, "RoundTrip to alternate spelling", "server", 0)
+
+			matchURL := "http://" + hostPort(tt.matching, port) + "/v2/"
+			matchReq, err := http.NewRequest("GET", matchURL, nil)
+			if err != nil {
+				t.Fatalf(`http.NewRequest("GET", %q, nil) = _, %v, want a request`, matchURL, err)
+			}
+			resp, err = rt.RoundTrip(matchReq)
+			if err != nil {
+				t.Fatalf("RoundTrip(GET %s) with target %q = _, %v, want a response", matchURL, tt.target, err)
+			}
+			resp.Body.Close()
+			if got, want := recordedClasses(p), bit(ClassLoopback); got != want {
+				t.Errorf("RoundTrip(GET %s) recorded %v, want %v", matchURL, classesOf(got), classesOf(want))
+			}
+			hits.wantHits(t, "RoundTrip to matching spelling", "server", 1)
 		})
 	}
 }
@@ -724,8 +809,9 @@ func TestPolicyFinishTargetRequestRecordsOnceUnderConcurrentCalls(t *testing.T) 
 		body := &stubBody{}
 		wantResp := &http.Response{Body: body}
 		gotResp, gotErr := p.finishTargetRequest(context.Background(), nil, wantResp)
-		if gotErr != nil || gotResp != wantResp || body.closed.Load() {
-			t.Fatalf("finishTargetRequest(conn=nil) = (%v, %v) (bodyClosed=%v), want (resp, nil) and open",
+		var d *Denial
+		if gotResp != nil || gotErr == nil || errors.As(gotErr, &d) || !body.closed.Load() {
+			t.Fatalf("finishTargetRequest(conn=nil) = (%v, %v) (bodyClosed=%v), want (nil, non-Denial error) and body closed",
 				gotResp, gotErr, body.closed.Load())
 		}
 		if got := recordedClasses(p); got != 0 {
@@ -734,15 +820,50 @@ func TestPolicyFinishTargetRequestRecordsOnceUnderConcurrentCalls(t *testing.T) 
 	}
 	for _, remote := range []net.Addr{nil, &net.UnixAddr{Name: "sock", Net: "unix"}} {
 		sc := &stubConn{remote: remote}
-		body := &stubBody{}
+		var closedBeforeBody atomic.Bool
+		body := &stubBody{
+			onClose: func() {
+				closedBeforeBody.Store(sc.closed.Load())
+			},
+		}
 		wantResp := &http.Response{Body: body}
 		gotResp, gotErr := p.finishTargetRequest(context.Background(), sc, wantResp)
-		if gotErr != nil || gotResp != wantResp || sc.closed.Load() || body.closed.Load() {
-			t.Fatalf("finishTargetRequest(remote=%v) = (%v, %v) (connClosed=%v, bodyClosed=%v), want (resp, nil) and open",
+		var d *Denial
+		if gotResp != nil || gotErr == nil || errors.As(gotErr, &d) || !sc.closed.Load() || !body.closed.Load() {
+			t.Fatalf("finishTargetRequest(remote=%v) = (%v, %v) (connClosed=%v, bodyClosed=%v), want (nil, non-Denial error) and both closed",
 				remote, gotResp, gotErr, sc.closed.Load(), body.closed.Load())
+		}
+		if !closedBeforeBody.Load() {
+			t.Fatalf("finishTargetRequest(remote=%v) closed resp.Body before closing conn", remote)
 		}
 		if got := recordedClasses(p); got != 0 {
 			t.Fatalf("finishTargetRequest(remote=%v) recorded %v, want nothing", remote, classesOf(got))
+		}
+	}
+	rp := mustPolicy(t, WithTarget("https://registry.callscreen.test."), ReportOnly())
+	{
+		body := &stubBody{}
+		wantResp := &http.Response{Body: body}
+		gotResp, gotErr := rp.finishTargetRequest(context.Background(), nil, wantResp)
+		if gotErr != nil || gotResp != wantResp || body.closed.Load() {
+			t.Fatalf("report-only finishTargetRequest(conn=nil) = (%v, %v) (bodyClosed=%v), want (resp, nil) and open",
+				gotResp, gotErr, body.closed.Load())
+		}
+		if got := recordedClasses(rp); got != 0 {
+			t.Fatalf("report-only finishTargetRequest(conn=nil) recorded %v, want nothing", classesOf(got))
+		}
+	}
+	for _, remote := range []net.Addr{nil, &net.UnixAddr{Name: "sock", Net: "unix"}} {
+		sc := &stubConn{remote: remote}
+		body := &stubBody{}
+		wantResp := &http.Response{Body: body}
+		gotResp, gotErr := rp.finishTargetRequest(context.Background(), sc, wantResp)
+		if gotErr != nil || gotResp != wantResp || sc.closed.Load() || body.closed.Load() {
+			t.Fatalf("report-only finishTargetRequest(remote=%v) = (%v, %v) (connClosed=%v, bodyClosed=%v), want (resp, nil) and open",
+				remote, gotResp, gotErr, sc.closed.Load(), body.closed.Load())
+		}
+		if got := recordedClasses(rp); got != 0 {
+			t.Fatalf("report-only finishTargetRequest(remote=%v) recorded %v, want nothing", remote, classesOf(got))
 		}
 	}
 
@@ -2657,7 +2778,7 @@ func TestTargetlessRoundTrip(t *testing.T) {
 func TestTargetlessVetoAndFinishTargetRequest(t *testing.T) {
 	p := mustPolicy(t)
 
-	ctx, td := withTargetDial(context.Background())
+	ctx, td := withTargetDial(context.Background(), p)
 	d, err := p.veto(ctx, "127.0.0.1:443")
 	if err != nil {
 		t.Fatalf(`veto(ctx, "127.0.0.1:443") = _, %v, want nil error`, err)
@@ -2742,5 +2863,337 @@ func TestTargetlessProxy(t *testing.T) {
 	hits.wantHits(t, "proxied https request on targetless Policy", "TLS destination", 1)
 	if got := recordedClasses(p); got != 0 {
 		t.Errorf("proxied https request recorded %v, want nothing", classesOf(got))
+	}
+}
+
+func TestDialContextScopesTargetStateSamePolicy(t *testing.T) {
+	type ctxKey struct{}
+
+	targetLn := listen(t, "127.0.0.1:0")
+	otherLn := listen(t, "127.0.0.1:0")
+	targetPort := targetLn.port(t)
+	otherPort := otherLn.port(t)
+
+	srv := newDNSServer(t, dnsScript{
+		"registry.callscreen.test.": {{"127.0.0.1"}},
+		"other.callscreen.test.":    {{"127.0.0.1"}},
+	})
+
+	var p *Policy
+	var rec denialRecorder
+	var hookRan atomic.Bool
+	var sawHookTargetDial atomic.Bool
+	var innerErr error
+	var innerConn net.Conn
+	var cancelErr error
+	var cancelConn net.Conn
+
+	d := &net.Dialer{
+		Resolver: srv.resolver(),
+		Timeout:  30 * time.Second,
+		ControlContext: func(hookCtx context.Context, _, _ string, _ syscall.RawConn) error {
+			if !hookRan.CompareAndSwap(false, true) {
+				return nil
+			}
+			if targetDialFromContext(hookCtx) != nil {
+				sawHookTargetDial.Store(true)
+			}
+			innerConn, innerErr = p.dialContext(hookCtx, "tcp", hostPort("other.callscreen.test.", otherPort))
+			cancelCtx, cancel := context.WithCancel(hookCtx)
+			cancel()
+			cancelConn, cancelErr = p.dialContext(cancelCtx, "tcp", hostPort("other.callscreen.test.", otherPort))
+			return nil
+		},
+	}
+	p = mustPolicy(t,
+		WithTarget("https://registry.callscreen.test."),
+		WithDialer(d),
+		rec.option(),
+	)
+
+	trace := &httptrace.ClientTrace{}
+	wantDeadline := time.Now().Add(5 * time.Second)
+	baseCtx, cancel := context.WithDeadline(context.Background(), wantDeadline)
+	defer cancel()
+	baseCtx = context.WithValue(baseCtx, ctxKey{}, "trace-value")
+	baseCtx = httptrace.WithClientTrace(baseCtx, trace)
+
+	outerConn, outerErr := p.dialContext(baseCtx, "tcp", hostPort("registry.callscreen.test.", targetPort))
+	if outerErr != nil {
+		t.Fatalf("outer dialContext = _, %v, want a connection", outerErr)
+	}
+	defer outerConn.Close()
+
+	if !hookRan.Load() {
+		t.Fatalf("caller ControlContext hook did not run")
+	}
+	if !sawHookTargetDial.Load() {
+		t.Fatalf("outer hook context did not carry a targetDial")
+	}
+
+	if innerConn != nil {
+		innerConn.Close()
+		t.Fatalf("unrelated inner dialContext returned a connection, want a denial")
+	}
+	den := denial(t, "unrelated inner dialContext on same Policy", innerErr)
+	if den.Reason != ReasonClass || den.Class != ClassLoopback || den.Addr != netip.MustParseAddr("127.0.0.1") || den.Port != otherPort {
+		t.Errorf("unrelated inner denial = Denial{Addr: %v, Port: %d, Class: %v, Reason: %v}, want 127.0.0.1:%d ClassLoopback ReasonClass",
+			den.Addr, den.Port, den.Class, den.Reason, otherPort)
+	}
+
+	if cancelConn != nil {
+		cancelConn.Close()
+		t.Fatalf("canceled inner dialContext returned a connection, want context.Canceled")
+	}
+	if !errors.Is(cancelErr, context.Canceled) {
+		t.Errorf("canceled inner dialContext = _, %v, want context.Canceled", cancelErr)
+	}
+
+	if got := otherLn.accepted(t); len(got) != 0 {
+		t.Errorf("unrelated listener accepted %q, want none", got)
+	}
+	if got := targetLn.accepted(t); len(got) != 1 {
+		t.Errorf("target listener accepted %q, want 1 connection", got)
+	}
+	if got := recordedClasses(p); got != 0 {
+		t.Errorf("recordedClasses(p) = %v, want nothing", classesOf(got))
+	}
+
+	tc := unwrapTargetConn(outerConn)
+	if tc == nil {
+		t.Fatalf("outer dialContext connection is %T, want *targetConn", outerConn)
+	}
+	if tc.policy != p || tc.dialAddr != netip.MustParseAddr("127.0.0.1") || tc.class != ClassLoopback {
+		t.Errorf("outer targetConn = {policy:%p dialAddr:%v class:%v}, want {policy:%p dialAddr:127.0.0.1 class:%v}",
+			tc.policy, tc.dialAddr, tc.class, p, ClassLoopback)
+	}
+
+	rec.only(t, "unrelated inner dialContext on same Policy")
+	seenCtxs := rec.contextsSeen()
+	if len(seenCtxs) != 1 {
+		t.Fatalf("OnDenial saw %d contexts, want 1", len(seenCtxs))
+	}
+	denialCtx := seenCtxs[0]
+	if targetDialFromContext(denialCtx) != nil {
+		t.Errorf("OnDenial context for unrelated dial still carried targetDial")
+	}
+	if got := denialCtx.Value(ctxKey{}); got != "trace-value" {
+		t.Errorf("OnDenial context value = %v, want %q", got, "trace-value")
+	}
+	if got := httptrace.ContextClientTrace(denialCtx); got != trace {
+		t.Errorf("OnDenial context ClientTrace = %p, want %p", got, trace)
+	}
+	if dl, ok := denialCtx.Deadline(); !ok || !dl.Equal(wantDeadline) {
+		t.Errorf("OnDenial context Deadline = (%v, %v), want (%v, true)", dl, ok, wantDeadline)
+	}
+}
+
+func TestDialContextScopesTargetStateSecondPolicy(t *testing.T) {
+	target1Ln := listen(t, "127.0.0.1:0")
+	target2Ln := listen(t, "127.0.0.1:0")
+	otherLn := listen(t, "127.0.0.1:0")
+	target1Port := target1Ln.port(t)
+	target2Port := target2Ln.port(t)
+	otherPort := otherLn.port(t)
+
+	srv := newDNSServer(t, dnsScript{
+		"registry1.callscreen.test.": {{"127.0.0.1"}},
+		"registry2.callscreen.test.": {{"127.0.0.1"}},
+		"other.callscreen.test.":     {{"127.0.0.1"}},
+	})
+
+	p2 := mustPolicy(t,
+		WithTarget("https://registry2.callscreen.test."),
+		WithDialer(&net.Dialer{Resolver: srv.resolver()}),
+	)
+
+	var hookRan atomic.Bool
+	var sawHookTargetDial atomic.Bool
+	var wg sync.WaitGroup
+	var otherConn net.Conn
+	var otherErr error
+	var target2Conn net.Conn
+	var target2Err error
+	var vetoDenial *Denial
+	var vetoErr error
+
+	d1 := &net.Dialer{
+		Resolver: srv.resolver(),
+		ControlContext: func(hookCtx context.Context, _, _ string, _ syscall.RawConn) error {
+			if !hookRan.CompareAndSwap(false, true) {
+				return nil
+			}
+			if targetDialFromContext(hookCtx) != nil {
+				sawHookTargetDial.Store(true)
+			}
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				otherConn, otherErr = p2.dialContext(hookCtx, "tcp", hostPort("other.callscreen.test.", otherPort))
+			}()
+			go func() {
+				defer wg.Done()
+				target2Conn, target2Err = p2.dialContext(hookCtx, "tcp", hostPort("registry2.callscreen.test.", target2Port))
+			}()
+			go func() {
+				defer wg.Done()
+				vetoDenial, vetoErr = p2.veto(hookCtx, "127.0.0.1:443")
+			}()
+			return nil
+		},
+	}
+	p1 := mustPolicy(t,
+		WithTarget("https://registry1.callscreen.test."),
+		WithDialer(d1),
+	)
+
+	target1Conn, target1Err := p1.dialContext(context.Background(), "tcp", hostPort("registry1.callscreen.test.", target1Port))
+	wg.Wait()
+	if target1Conn != nil {
+		defer target1Conn.Close()
+	}
+	if target2Conn != nil {
+		defer target2Conn.Close()
+	}
+	if otherConn != nil {
+		defer otherConn.Close()
+	}
+
+	if target1Err != nil {
+		t.Fatalf("p1.dialContext(target1) = _, %v, want a connection", target1Err)
+	}
+	if !hookRan.Load() {
+		t.Fatalf("p1 ControlContext hook did not run")
+	}
+	if !sawHookTargetDial.Load() {
+		t.Fatalf("p1 hook context did not carry a targetDial")
+	}
+
+	if otherConn != nil {
+		t.Fatalf("p2.dialContext(other) using p1 hook context returned a connection, want a denial")
+	}
+	den := denial(t, "p2.dialContext(other) using p1 hook context", otherErr)
+	if den.Reason != ReasonClass || den.Class != ClassLoopback || den.Addr != netip.MustParseAddr("127.0.0.1") || den.Port != otherPort {
+		t.Errorf("p2.dialContext(other) denial = Denial{Addr: %v, Port: %d, Class: %v, Reason: %v}, want 127.0.0.1:%d ClassLoopback ReasonClass",
+			den.Addr, den.Port, den.Class, den.Reason, otherPort)
+	}
+
+	if target2Err != nil {
+		t.Fatalf("p2.dialContext(target2) using p1 hook context = _, %v, want a connection", target2Err)
+	}
+	if tc2 := unwrapTargetConn(target2Conn); tc2 == nil || tc2.policy != p2 {
+		t.Errorf("p2.dialContext(target2) targetConn = %v, want *targetConn owned by p2", tc2)
+	}
+	if tc1 := unwrapTargetConn(target1Conn); tc1 == nil || tc1.policy != p1 {
+		t.Errorf("p1.dialContext(target1) targetConn = %v, want *targetConn owned by p1", tc1)
+	}
+
+	if vetoErr != nil {
+		t.Fatalf("p2.veto using p1 hook context = _, %v, want nil error", vetoErr)
+	}
+	if vetoDenial == nil || vetoDenial.Reason != ReasonClass || vetoDenial.Class != ClassLoopback {
+		t.Errorf("p2.veto using p1 hook context = %v, want Denial{Class: %v, Reason: %v}", vetoDenial, ClassLoopback, ReasonClass)
+	}
+
+	if got := otherLn.accepted(t); len(got) != 0 {
+		t.Errorf("other listener accepted %q, want none", got)
+	}
+	if got := target1Ln.accepted(t); len(got) != 1 {
+		t.Errorf("target1 listener accepted %q, want 1 connection", got)
+	}
+	if got := target2Ln.accepted(t); len(got) != 1 {
+		t.Errorf("target2 listener accepted %q, want 1 connection", got)
+	}
+	if got := recordedClasses(p1); got != 0 {
+		t.Errorf("recordedClasses(p1) = %v, want nothing", classesOf(got))
+	}
+	if got := recordedClasses(p2); got != 0 {
+		t.Errorf("recordedClasses(p2) = %v, want nothing", classesOf(got))
+	}
+}
+
+func TestPolicyTargetMatchesHostnameOnAnyPortAndEnforcesScheme(t *testing.T) {
+	const targetHost = "registry.callscreen.test"
+
+	targets := []struct {
+		name   string
+		target string
+	}{
+		{name: "default port target", target: "https://" + targetHost},
+		{name: "explicit port target", target: "https://" + targetHost + ":5000"},
+	}
+
+	for _, tt := range targets {
+		t.Run(tt.name, func(t *testing.T) {
+			var httpHits hitCounter
+			httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				httpHits.hit()
+				io.WriteString(w, lastHopBody)
+			}))
+			t.Cleanup(httpSrv.Close)
+			httpPort := serverPort(t, httpSrv)
+
+			var tlsHits hitCounter
+			tlsDest := newTLSDestination(t, targetHost, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				tlsHits.hit()
+				io.WriteString(w, lastHopBody)
+			}))
+
+			srv := newDNSServer(t, dnsScript{
+				targetHost + ".": {{"127.0.0.1"}},
+			})
+
+			p := mustPolicy(t,
+				WithTarget(tt.target),
+				WithDialer(&net.Dialer{Resolver: srv.resolver()}),
+			)
+			base := tlsDest.transport(t).Clone()
+			base.DialContext = nil
+			rt, err := p.Wrap(base)
+			if err != nil {
+				t.Fatalf("Wrap(base) = _, %v, want a RoundTripper", err)
+			}
+
+			httpURL := "http://" + hostPort(targetHost, httpPort) + "/v2/"
+			httpReq, err := http.NewRequest("GET", httpURL, nil)
+			if err != nil {
+				t.Fatalf(`http.NewRequest("GET", %q, nil) = _, %v`, httpURL, err)
+			}
+			resp, err := rt.RoundTrip(httpReq)
+			if resp != nil {
+				resp.Body.Close()
+				t.Fatalf("RoundTrip(GET %s) returned a response, want scheme denial", httpURL)
+			}
+			den := denial(t, "RoundTrip(GET "+httpURL+")", err)
+			if den.Reason != ReasonScheme {
+				t.Errorf("RoundTrip(GET %s) denial reason = %v, want %v", httpURL, den.Reason, ReasonScheme)
+			}
+			httpHits.wantHits(t, "denied http request on non-default port", "http server", 0)
+			if got := recordedClasses(p); got != 0 {
+				t.Errorf("denied http request recorded %v, want nothing", classesOf(got))
+			}
+
+			httpsURL := "https://" + net.JoinHostPort(targetHost, tlsDest.port(t)) + "/v2/"
+			httpsReq, err := http.NewRequest("GET", httpsURL, nil)
+			if err != nil {
+				t.Fatalf(`http.NewRequest("GET", %q, nil) = _, %v`, httpsURL, err)
+			}
+			resp, err = rt.RoundTrip(httpsReq)
+			if err != nil {
+				t.Fatalf("RoundTrip(GET %s) = _, %v, want a response", httpsURL, err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				t.Fatalf("reading response body = _, %v", err)
+			}
+			if string(body) != lastHopBody {
+				t.Errorf("response body = %q, want %q", body, lastHopBody)
+			}
+			tlsHits.wantHits(t, "https request on non-default port", "tls server", 1)
+			if got, want := recordedClasses(p), bit(ClassLoopback); got != want {
+				t.Errorf("RoundTrip(GET %s) recorded %v, want %v", httpsURL, classesOf(got), classesOf(want))
+			}
+		})
 	}
 }

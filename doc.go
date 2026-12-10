@@ -54,7 +54,12 @@
 // 10.0.0.0/8 and 192.168.0.0/16. Other non-public classes such as
 // [ClassLoopback] remain denied.
 //
-// [Classify] reports an address's [Class].
+// [Classify] reports an address's [Class]. It unwraps the well-known NAT64
+// prefix (64:ff9b::/96) and classifies the embedded IPv4 address. A
+// network-specific NAT64 prefix (RFC 6052 section 3.4) is classified by its
+// IPv6 prefix and can translate to an IPv4 destination in a different class. A
+// deployment using a network-specific NAT64 prefix should enforce destination
+// restrictions at its translator.
 //
 // # Scheme
 //
@@ -99,17 +104,20 @@
 // target pass the check before connect so [net.Dialer] can try each resolved
 // address. Failed name lookups, failed connection attempts, TLS handshake or
 // certificate failures, HTTP response errors, and proxied requests leave the
-// target's class unrecorded. If a concurrent request to the target records
-// another class first, enforcing mode rejects further writes on the bypassed
-// connection, and the policy checks the peer address against the baseline when
-// the response returns, closing the connection and response body when the
-// denial is enforced.
+// target's class unrecorded. Two concurrent requests to the target can send
+// data to different peers before one response establishes the class. If one
+// request records a class first, enforcing mode rejects further writes on the
+// other bypassed connection, and the policy checks the peer address against
+// the baseline when the response returns, closing the connection and response
+// body when the denial is enforced. A resulting [ErrDenied] on that response
+// can follow delivery of the request.
 //
 // Later attempts are checked against the baseline before connect.
 //
 // Target matching ignores the port. Hostnames are compared after ASCII
-// lowercasing and removal of one trailing dot. An internationalized target name
-// is converted to Punycode as net/http converts a request host:
+// lowercasing, preserving any trailing DNS root dot: registry.example and
+// registry.example. are distinct targets. An internationalized target name is
+// converted to Punycode as net/http converts a request host:
 // münchen.example.com and xn--mnchen-3ya.example.com are the same target.
 //
 // # Proxies
@@ -126,7 +134,10 @@
 // nil Proxy field sends every request directly.
 //
 // Direct and proxied requests use separate connection pools. A direct request
-// never reuses a connection opened through a proxy.
+// never reuses a connection opened through a proxy. When a custom Proxy
+// function selects different proxies across requests, callscreen calls it for
+// each request. net/http can reuse a proxied HTTP/2 tunnel opened through a
+// previously selected proxy for the same host and port.
 //
 // # Installing into an existing transport
 //
@@ -134,6 +145,9 @@
 // requests and one for proxied requests, and installs policy checks on both.
 // It preserves the caller's TLS configuration, timeouts, and HTTP/2
 // settings. Requests must use the returned RoundTripper to receive the checks.
+// Callers can reuse the [*Policy] returned by [New] across multiple
+// [Policy.Wrap] calls for different transports or clients, or call [New] for
+// each independent policy.
 // The returned [http.RoundTripper] implements CloseIdleConnections to close
 // idle connections in both cloned pools. [http.Client.CloseIdleConnections]
 // calls it when it is the client's transport or when a wrapping RoundTripper
@@ -155,6 +169,9 @@
 //
 // Wrap returns an error for:
 //
+//   - Plan 9, where Go's TCP dialer does not call ControlContext.
+//   - A nil or zero-value [Policy] not created by [New].
+//   - A value copy of a [Policy].
 //   - A value other than a non-nil [*http.Transport]. [http.RoundTripper]
 //     decorators such as tracing or metrics wrappers must wrap the
 //     [http.RoundTripper] returned by [Policy.Wrap].
@@ -173,6 +190,12 @@
 // transport without a custom dialer or TLS config. On a transport with one, set
 // ForceAttemptHTTP2, or set Protocols to include HTTP/2 (see
 // [http.Transport.ForceAttemptHTTP2]).
+//
+// In Go 1.27.0, when the policy permits http and the caller configures
+// [http.Transport.Protocols] for unencrypted HTTP/2 with HTTP/1 disabled, an
+// https request can reuse a cleartext HTTP/2 connection opened for the same
+// hostname and port. An https-only policy rejects the http request that would
+// open that connection. Go's default client leaves unencrypted HTTP/2 disabled.
 //
 // # Denials
 //

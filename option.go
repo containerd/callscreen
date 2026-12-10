@@ -18,6 +18,7 @@ package callscreen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -51,7 +52,7 @@ func WithTarget(rawURL string) Option {
 		}
 		u, err := url.Parse(rawURL)
 		if err != nil {
-			return fmt.Errorf("callscreen: WithTarget: %w", err)
+			return errors.New("callscreen: WithTarget: invalid target URL")
 		}
 		switch u.Scheme {
 		case "http", "https":

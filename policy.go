@@ -38,8 +38,14 @@ func (s classSet) has(c Class) bool { return s&bit(c) != 0 }
 // A Policy checks destination addresses and URL schemes against a baseline
 // of public addresses over https, optionally extended by a target.
 //
-// One Policy may serve multiple clients.
+// A Policy must be created with [New] and must not be copied by value.
+// Callers can share the *Policy returned by [New] across multiple transports
+// or clients, or call [New] for each independent policy.
 type Policy struct {
+	// self points to the Policy returned by New. Wrap rejects a nil,
+	// zero-value, or value-copied Policy.
+	self *Policy
+
 	// classes is the configured baseline: ClassPublic. Only New sets it,
 	// so a zero Policy permits no class.
 	classes classSet
@@ -128,6 +134,7 @@ func New(opts ...Option) (*Policy, error) {
 	// ControlContext checks the policy immediately before connect, then
 	// runs the caller's control hooks.
 	p.dialer.ControlContext = p.controlContext()
+	p.self = p
 	return p, nil
 }
 

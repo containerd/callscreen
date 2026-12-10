@@ -22,7 +22,6 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"strings"
 	"sync/atomic"
 	"unicode"
 
@@ -34,8 +33,8 @@ type targetID struct {
 	// addr is the normalized address of an address-literal target.
 	addr netip.Addr
 
-	// name is the target hostname converted by toASCII, ASCII-lowercased,
-	// with one trailing dot removed.
+	// name is the target hostname converted by toASCII and ASCII-lowercased.
+	// A trailing DNS root dot is preserved.
 	name string
 }
 
@@ -68,9 +67,10 @@ func toASCII(host string) string {
 // converted by toASCII.
 //
 // Address literals are normalized before comparison. Names are
-// ASCII-lowercased with one trailing dot removed. A non-ASCII target matches
-// the Punycode form of its name: the target "münchen.example.com" matches the
-// host "xn--mnchen-3ya.example.com".
+// ASCII-lowercased. A trailing DNS root dot is preserved: "registry.example"
+// and "registry.example." are distinct. A non-ASCII target matches the Punycode
+// form of its name: the target "münchen.example.com" matches the host
+// "xn--mnchen-3ya.example.com".
 func (p *Policy) isTarget(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return p.targetID.addr.IsValid() && normalize(addr) == p.targetID.addr
@@ -78,10 +78,9 @@ func (p *Policy) isTarget(host string) bool {
 	return p.targetID.name != "" && p.targetID.name == foldName(host)
 }
 
-// foldName removes one trailing dot and lowercases ASCII letters for target
-// comparison. It leaves other bytes unchanged.
+// foldName lowercases ASCII letters for target comparison. It leaves other
+// bytes, including a trailing DNS root dot, unchanged.
 func foldName(name string) string {
-	name = strings.TrimSuffix(name, ".")
 	// Only ASCII letters are lowercased. net/http and toASCII pass a non-ASCII
 	// host that idna.Lookup rejects, such as one containing "_", through with
 	// its raw bytes. strings.ToLower would map some non-ASCII letters in such a
@@ -217,16 +216,22 @@ type targetAttempt struct {
 
 // targetDial tracks the latest pre-connect check for each address family in a
 // dial to the target: IPv4 (0, including IPv4-mapped IPv6) and IPv6 (1).
-// Policy.mu guards attempts across RFC 6555 dial goroutines.
+// policy.mu guards attempts across RFC 6555 dial goroutines.
 type targetDial struct {
+	policy   *Policy
 	attempts [2]targetAttempt
 }
 
-// withTargetDial returns a copy of ctx carrying a new targetDial. net.Dialer
-// passes the dial's context values to ControlContext.
-func withTargetDial(ctx context.Context) (context.Context, *targetDial) {
-	td := &targetDial{}
+// withTargetDial returns a copy of ctx carrying a new targetDial bound to p.
+// net.Dialer passes the dial's context values to ControlContext.
+func withTargetDial(ctx context.Context, p *Policy) (context.Context, *targetDial) {
+	td := &targetDial{policy: p}
 	return context.WithValue(ctx, targetDialKey{}, td), td
+}
+
+// withoutTargetDial returns a copy of ctx with any inherited targetDial hidden.
+func withoutTargetDial(ctx context.Context) context.Context {
+	return context.WithValue(ctx, targetDialKey{}, (*targetDial)(nil))
 }
 
 // targetDialFromContext returns the targetDial stored in ctx, or nil.

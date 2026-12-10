@@ -83,7 +83,9 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 	}
 	var td *targetDial
 	if p.targetID.name != "" && p.isTarget(host) && !p.isRecorded() {
-		ctx, td = withTargetDial(ctx)
+		ctx, td = withTargetDial(ctx, p)
+	} else if targetDialFromContext(ctx) != nil {
+		ctx = withoutTargetDial(ctx)
 	}
 	d := p.dialer
 	if d == nil {
@@ -171,7 +173,7 @@ func (p *Policy) veto(ctx context.Context, address string) (*Denial, error) {
 		return nil, fmt.Errorf("callscreen: ControlContext: invalid address %q", address)
 	}
 	addr := ap.Addr()
-	if td := targetDialFromContext(ctx); td != nil {
+	if td := targetDialFromContext(ctx); td != nil && td.policy == p {
 		bypass := func() bool {
 			p.mu.Lock()
 			defer p.mu.Unlock()

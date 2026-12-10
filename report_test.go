@@ -643,7 +643,7 @@ func TestReportOnlyTargetAfterRecordingReportsOnce(t *testing.T) {
 			rec.option(),
 			ReportOnly(),
 		)
-		ctx, td := withTargetDial(context.Background())
+		ctx, td := withTargetDial(context.Background(), p)
 		ctrl := p.controlContext()
 		if err := ctrl(ctx, "tcp4", hostPort("127.0.0.1", port), nil); err != nil {
 			t.Fatalf("candidate 1 controlContext = %v, want nil", err)
@@ -838,7 +838,7 @@ func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 			if tt.recorded != "" {
 				recordTargetConnect(t, p, tt.recorded)
 			}
-			address := net.JoinHostPort(strings.TrimSuffix(tt.host, "."), "443")
+			address := net.JoinHostPort(tt.host, "443")
 			desc := `dialContext("tcp", "` + address + `") with an OnDenial that reads the policy, denied by ` + tt.name
 			done := make(chan error, 1)
 

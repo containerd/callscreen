@@ -165,9 +165,22 @@ base.Proxy = nil
   connections across every prefix in that class (including `10.0.0.0/8`,
   `192.168.0.0/16`, and `fec0::/10`). Other non-public classes such as
   `loopback` remain denied.
+- Address classification unwraps the well-known NAT64 prefix (`64:ff9b::/96`).
+  A network-specific NAT64 prefix ([RFC 6052 section
+  3.4](https://www.rfc-editor.org/rfc/rfc6052.html#section-3.4)) is classified
+  by its IPv6 prefix and can translate to an IPv4 destination in a different
+  class. A deployment using such a prefix should enforce destination
+  restrictions at its translator.
+- For a hostname target, the policy learns the target's address class from the
+  first direct request that receives an HTTP response. Two concurrent requests
+  to the target can send data to different peers before one response
+  establishes the class. A later `ErrDenied` on the other response can follow
+  delivery of the request.
 - A request that the transport's `Proxy` function sends to a proxy receives
   the scheme check only. The policy does not check the proxy's address or the
-  destination's address.
+  destination's address. With a custom `Proxy` function, callscreen calls it
+  for each request. A proxied HTTP/2 request can reuse a tunnel opened through
+  a previously selected proxy for the same host and port.
 - When a DNS name has records for both permitted and denied addresses, the
   dialer tries each address in order and can connect to a permitted one.
 - `Wrap` accepts only a non-nil `*http.Transport`. Apply `http.RoundTripper`
@@ -185,6 +198,11 @@ base.Proxy = nil
   net/http's built-in support: HTTP/2 is on for a transport without a custom
   dialer or TLS config, and a transport with one needs `ForceAttemptHTTP2` set
   to true or HTTP/2 in its `Protocols` field.
+- In Go 1.27.0, when the policy permits `http` and the caller enables
+  unencrypted HTTP/2 with HTTP/1 disabled, an `https` request can reuse a
+  cleartext connection opened for the same hostname and port. An `https`-only
+  policy rejects the `http` request that would open that connection. Go's
+  default client leaves cleartext HTTP/2 disabled.
 - `Denial.Error` redacts URL passwords and query parameter values. The
   `*url.Error` returned by `http.Client.Do` retains query parameter values in
   `url.Error.URL`.
