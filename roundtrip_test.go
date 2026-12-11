@@ -557,6 +557,7 @@ func TestRoundTripDoesNotDoubleCloseRequestBodyOnDelegation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RoundTrip = _, %v, want a response", err)
 		}
+		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 		if got := body.closeCount(); got != 1 {
 			t.Errorf("RoundTrip closed request body %d times, want 1", got)
@@ -578,6 +579,7 @@ func TestRoundTripDoesNotDoubleCloseRequestBodyOnDelegation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RoundTrip = _, %v, want a response", err)
 		}
+		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 		if got := body.closeCount(); got != 1 {
 			t.Errorf("RoundTrip closed request body %d times, want 1", got)
@@ -620,6 +622,7 @@ func TestRoundTripDoesNotDoubleCloseRequestBodyOnDelegation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RoundTrip = _, %v, want a response", err)
 		}
+		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 		if got := body.closeCount(); got != 1 {
 			t.Errorf("RoundTrip closed request body %d times, want 1", got)
