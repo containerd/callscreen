@@ -52,12 +52,14 @@ func (r Reason) String() string {
 
 // Denial describes a destination rejected by a policy check.
 // errors.As can retrieve it through the *url.Error returned by http.Client.Do.
-// That [*url.Error] retains query parameter values in [url.Error.URL].
-// [Denial.Error] redacts URL passwords and query parameter values.
+// That [*url.Error] retains query parameter values and fragments in
+// [url.Error.URL]; [RedactURL] redacts a URL string.
+// [Denial.Error] redacts URL passwords, query parameter values, and fragments.
 type Denial struct {
 	// URL is a copy of the URL supplied to the check. It is nil for a check
-	// made with only an address. The copy keeps the URL's user information and
-	// query. Error redacts the password and the query parameter values.
+	// made with only an address. The copy keeps the URL's user information,
+	// query, and fragment. Error redacts the password, query parameter values,
+	// and fragment.
 	URL *url.URL
 
 	// Addr is the destination address before normalization. It is zero when
@@ -77,7 +79,7 @@ type Denial struct {
 }
 
 // Error identifies the destination and the policy violation. It redacts the
-// URL's password and query parameter values.
+// URL's password, query parameter values, and fragment.
 func (d *Denial) Error() string {
 	var b strings.Builder
 	b.WriteString("callscreen: blocked")
@@ -103,17 +105,30 @@ func (d *Denial) Error() string {
 	return b.String()
 }
 
-// redactURL returns u as a string with its password replaced by "xxxxx" and the
-// values of each query parameter replaced by a single percent-encoded
-// "[REDACTED]". It drops a query pair that [url.ParseQuery] rejects. It
-// replaces the opaque part of an opaque URL (a scheme with no "//" after it,
-// such as "http:user:password@host") with "xxxxx", since that part can contain
-// a password.
+// RedactURL parses rawURL and returns it with its password replaced by "xxxxx",
+// its fragment removed, and the values of each query parameter replaced by a
+// single percent-encoded "[REDACTED]". It drops a query pair that
+// [url.ParseQuery] rejects. It replaces the opaque part of an opaque URL (a
+// scheme with no "//" after it, such as "http:user:password@host") with
+// "xxxxx", since that part can contain a password. If [url.Parse] rejects
+// rawURL, RedactURL returns "[REDACTED]".
+func RedactURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "[REDACTED]"
+	}
+	return redactURL(u)
+}
+
+// redactURL returns u as a redacted string without modifying u. See RedactURL
+// for the redaction rules.
 func redactURL(u *url.URL) string {
 	cp := *u
 	if cp.Opaque != "" {
 		cp.Opaque = "xxxxx"
 	}
+	cp.Fragment = ""
+	cp.RawFragment = ""
 	if cp.RawQuery != "" {
 		q := cp.Query()
 		for name := range q {

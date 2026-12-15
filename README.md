@@ -203,9 +203,9 @@ base.Proxy = nil
   cleartext connection opened for the same hostname and port. An `https`-only
   policy rejects the `http` request that would open that connection. Go's
   default client leaves cleartext HTTP/2 disabled.
-- `Denial.Error` redacts URL passwords and query parameter values. The
-  `*url.Error` returned by `http.Client.Do` retains query parameter values in
-  `url.Error.URL`.
+- `Denial.Error` redacts URL passwords, query parameter values, and fragments.
+  The `*url.Error` returned by `http.Client.Do` retains query parameter values
+  and fragments in `url.Error.URL`; `RedactURL` redacts a URL string.
 
 The [package documentation](https://pkg.go.dev/github.com/containerd/callscreen)
 covers the full behavior.
