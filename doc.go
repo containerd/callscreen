@@ -206,8 +206,9 @@
 // errors.Is(err, [ErrDenied]) identifies a denial. [Denial.Reason] identifies
 // the rule the destination violated. An address denial includes the address,
 // class, and port. A scheme denial includes the URL. [Denial.Error] redacts
-// URL passwords and query parameter values. The [*url.Error] returned by
-// [http.Client.Do] retains query parameter values in [url.Error.URL].
+// URL passwords, query parameter values, and fragments. The [*url.Error]
+// returned by [http.Client.Do] retains query parameter values and fragments in
+// [url.Error.URL]; [RedactURL] redacts a URL string.
 //
 // A denied dial can coincide with an idle connection becoming available.
 // http.Transport may complete the request on that connection and discard the

@@ -73,8 +73,8 @@ func TestDenialErrorWithAbsentFields(t *testing.T) {
 	}
 }
 
-// redactURL redacts the password, the opaque part, and the query parameter
-// values. Denial.Error includes the redacted URL and leaves
+// redactURL redacts the password, the opaque part, the query parameter values,
+// and the fragment. Denial.Error includes the redacted URL and leaves
 // Denial.URL unchanged.
 func TestRedactURL(t *testing.T) {
 	const secret = "denial-secret"
@@ -88,6 +88,9 @@ func TestRedactURL(t *testing.T) {
 		{"a later value of a repeated parameter", "https://example.com/v2/?token=a&token=" + secret, "https://example.com/v2/?token=%5BREDACTED%5D"},
 		{"a value with an invalid escape", "https://example.com/v2/?token=" + secret + "%zz", "https://example.com/v2/"},
 		{"an opaque part", "http:user:" + secret + "@example.com/v2/?token=" + secret, "http:xxxxx?token=%5BREDACTED%5D"},
+		{"a fragment", "https://example.com/v2/#" + secret, "https://example.com/v2/"},
+		{"an escaped fragment", "https://example.com/v2/#token%2F" + secret, "https://example.com/v2/"},
+		{"an opaque part with a fragment", "http:user:" + secret + "@example.com/v2/?token=" + secret + "#" + secret, "http:xxxxx?token=%5BREDACTED%5D"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -108,6 +111,52 @@ func TestRedactURL(t *testing.T) {
 			}
 			if !strings.Contains(msg, got) {
 				t.Errorf("(&Denial{URL: %q}).Error() = %q, want it to contain redactURL's %q", tt.rawURL, msg, got)
+			}
+		})
+	}
+}
+
+func TestRedactURLClearsRawFragment(t *testing.T) {
+	u := &url.URL{
+		Scheme:      "https",
+		Host:        "example.com",
+		Path:        "/v2/",
+		RawFragment: "token%2Fsecret",
+	}
+	want := "https://example.com/v2/"
+	if got := redactURL(u); got != want {
+		t.Errorf("redactURL(u with RawFragment) = %q, want %q", got, want)
+	}
+	if u.RawFragment != "token%2Fsecret" {
+		t.Errorf("redactURL changed u.RawFragment to %q, want it unchanged", u.RawFragment)
+	}
+}
+
+func TestPublicRedactURL(t *testing.T) {
+	const secret = "url-secret"
+	tests := []struct {
+		name   string
+		rawURL string
+		want   string
+	}{
+		{"plain URL", "https://example.com/v2/", "https://example.com/v2/"},
+		{"empty string", "", ""},
+		{"password", "https://user:" + secret + "@example.com/v2/", "https://user:xxxxx@example.com/v2/"},
+		{"query parameters", "https://example.com/v2/?a=" + secret + "&b=other", "https://example.com/v2/?a=%5BREDACTED%5D&b=%5BREDACTED%5D"},
+		{"repeated query parameter", "https://example.com/v2/?token=first&token=" + secret, "https://example.com/v2/?token=%5BREDACTED%5D"},
+		{"empty query parameter value", "https://example.com/v2/?flag=", "https://example.com/v2/?flag=%5BREDACTED%5D"},
+		{"query with invalid escape", "https://example.com/v2/?token=" + secret + "%zz", "https://example.com/v2/"},
+		{"fragment", "https://example.com/v2/#" + secret, "https://example.com/v2/"},
+		{"escaped fragment", "https://example.com/v2/#token%2F" + secret, "https://example.com/v2/"},
+		{"opaque URL", "http:user:" + secret + "@example.com/v2/?token=" + secret + "#" + secret, "http:xxxxx?token=%5BREDACTED%5D"},
+		{"password query and fragment", "https://user:" + secret + "@example.com/v2/?token=" + secret + "#frag-" + secret, "https://user:xxxxx@example.com/v2/?token=%5BREDACTED%5D"},
+		{"unparseable URL", "://missing-scheme", "[REDACTED]"},
+		{"malformed URL with secrets", "https://user:" + secret + "@example.com/?token=" + secret + "#" + secret + "%zz", "[REDACTED]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RedactURL(tt.rawURL); got != tt.want {
+				t.Errorf("RedactURL(%q) = %q, want %q", tt.rawURL, got, tt.want)
 			}
 		})
 	}
