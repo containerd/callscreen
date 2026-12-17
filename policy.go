@@ -174,5 +174,6 @@ func normalize(addr netip.Addr) netip.Addr {
 	if !addr.IsValid() {
 		return addr
 	}
+	// netip.Prefix.Contains rejects zoned addresses.
 	return unwrapEmbedded(addr.WithZone(""))
 }
