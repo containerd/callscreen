@@ -184,8 +184,7 @@ func (p *Policy) veto(ctx context.Context, address string) (*Denial, error) {
 			return nil, nil
 		}
 	}
-	// The dialer receives an address. This check omits the URL scheme.
-	return p.check(nil, addr, int(ap.Port())), nil
+	return p.checkAddr(addr, int(ap.Port())), nil
 }
 
 // parseControlAddr parses an address passed to ControlContext into a

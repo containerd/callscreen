@@ -65,18 +65,18 @@ func TestCheckDecisionTable(t *testing.T) {
 				}
 				want := slices.Contains(permitted, dest)
 
-				d := p.check(nil, addr, 443)
+				d := p.checkAddr(addr, 443)
 
 				if (d == nil) != want {
-					t.Errorf("check(nil, %v, 443) with baseline %v = %v, want %s", addr, baseline, d, permittedOrNot(want))
+					t.Errorf("checkAddr(%v, 443) with baseline %v = %v, want %s", addr, baseline, d, permittedOrNot(want))
 					continue
 				}
 				if d != nil {
 					if d.Reason != ReasonClass {
-						t.Errorf("check(nil, %v, 443) with baseline %v denied for reason %q, want %q", addr, baseline, d.Reason, ReasonClass)
+						t.Errorf("checkAddr(%v, 443) with baseline %v denied for reason %q, want %q", addr, baseline, d.Reason, ReasonClass)
 					}
 					if d.Class != dest || d.Addr != addr || d.Port != 443 {
-						t.Errorf("check(nil, %v, 443) with baseline %v = Denial{Addr: %v, Port: %d, Class: %v}, want Denial{Addr: %v, Port: 443, Class: %v}",
+						t.Errorf("checkAddr(%v, 443) with baseline %v = Denial{Addr: %v, Port: %d, Class: %v}, want Denial{Addr: %v, Port: 443, Class: %v}",
 							addr, baseline, d.Addr, d.Port, d.Class, addr, dest)
 					}
 				}
@@ -93,29 +93,24 @@ func permittedOrNot(permitted bool) string {
 	return "denied"
 }
 
-// The scheme rule applies to every permitted address class.
+// checkScheme permits https always and http only under an http target, and
+// denies every other scheme.
 func TestCheckScheme(t *testing.T) {
-	// No case here is denied by the address class rule: each uses a public
-	// address or no address.
-	addr := netip.MustParseAddr(classAddr[ClassPublic])
 	tests := []struct {
 		name      string
 		opts      []Option
 		rawURL    string
-		addr      netip.Addr
 		permitted bool
 	}{
-		{"no target permits https", nil, "https://example.com/v2/", addr, true},
-		{"no target denies http", nil, "http://example.com/v2/", addr, false},
-		{"an unsupported scheme is denied without a target", nil, "ftp://example.com/x", addr, false},
-		{"https target permits https", []Option{WithTarget("https://example.com")}, "https://example.com/v2/", addr, true},
-		{"https target denies http", []Option{WithTarget("https://example.com")}, "http://example.com/v2/", addr, false},
-		{"http target permits http", []Option{WithTarget("http://example.com:5000")}, "http://example.com/v2/", addr, true},
-		{"http target permits https", []Option{WithTarget("http://example.com:5000")}, "https://example.com/v2/", addr, true},
-		{"an unsupported scheme is denied under an https baseline", []Option{WithTarget("https://example.com")}, "ftp://example.com/x", addr, false},
-		{"an unsupported scheme is denied under an http baseline", []Option{WithTarget("http://example.com")}, "ftp://example.com/x", addr, false},
-		{"a destination with no address is still scheme checked", []Option{WithTarget("https://example.com")}, "http://example.com/v2/", netip.Addr{}, false},
-		{"a destination with no address passes on a permitted scheme", []Option{WithTarget("https://example.com")}, "https://example.com/v2/", netip.Addr{}, true},
+		{"no target permits https", nil, "https://example.com/v2/", true},
+		{"no target denies http", nil, "http://example.com/v2/", false},
+		{"an unsupported scheme is denied without a target", nil, "ftp://example.com/x", false},
+		{"https target permits https", []Option{WithTarget("https://example.com")}, "https://example.com/v2/", true},
+		{"https target denies http", []Option{WithTarget("https://example.com")}, "http://example.com/v2/", false},
+		{"http target permits http", []Option{WithTarget("http://example.com:5000")}, "http://example.com/v2/", true},
+		{"http target permits https", []Option{WithTarget("http://example.com:5000")}, "https://example.com/v2/", true},
+		{"an unsupported scheme is denied under an https baseline", []Option{WithTarget("https://example.com")}, "ftp://example.com/x", false},
+		{"an unsupported scheme is denied under an http baseline", []Option{WithTarget("http://example.com")}, "ftp://example.com/x", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -128,19 +123,19 @@ func TestCheckScheme(t *testing.T) {
 				t.Fatalf("url.Parse(%q) = _, %v, want no error", tt.rawURL, err)
 			}
 
-			d := p.check(u, tt.addr, 443)
+			d := p.checkScheme(u)
 
 			if (d == nil) != tt.permitted {
-				t.Fatalf("check(%q, %v, 443) = %v, want %s", tt.rawURL, tt.addr, d, permittedOrNot(tt.permitted))
+				t.Fatalf("checkScheme(%q) = %v, want %s", tt.rawURL, d, permittedOrNot(tt.permitted))
 			}
 			if d != nil && d.Reason != ReasonScheme {
-				t.Errorf("check(%q, %v, 443) denied for reason %q, want %q", tt.rawURL, tt.addr, d.Reason, ReasonScheme)
+				t.Errorf("checkScheme(%q) denied for reason %q, want %q", tt.rawURL, d.Reason, ReasonScheme)
 			}
 			if d != nil && (d.URL == nil || *d.URL != *u) {
-				t.Errorf("check(%q, %v, 443) = Denial{URL: %v}, want URL %v", tt.rawURL, tt.addr, d.URL, u)
+				t.Errorf("checkScheme(%q) = Denial{URL: %v}, want URL %v", tt.rawURL, d.URL, u)
 			}
 			if d != nil && d.URL == u {
-				t.Errorf("check(%q, %v, 443) = Denial{URL: %p}, want a copy of the URL", tt.rawURL, tt.addr, d.URL)
+				t.Errorf("checkScheme(%q) = Denial{URL: %p}, want a copy of the URL", tt.rawURL, d.URL)
 			}
 		})
 	}
@@ -156,21 +151,21 @@ func TestCheckPortDoesNotDecide(t *testing.T) {
 	}
 
 	for _, port := range []int{0, 80, 443, 5000, 8080, 65535} {
-		if d := p.check(nil, permitted, port); d != nil {
-			t.Errorf("check(nil, %v, %d) = %v, want nil (permitted), as at every other port", permitted, port, d)
+		if d := p.checkAddr(permitted, port); d != nil {
+			t.Errorf("checkAddr(%v, %d) = %v, want nil (permitted), as at every other port", permitted, port, d)
 		}
 
-		d := p.check(nil, denied, port)
+		d := p.checkAddr(denied, port)
 
 		if d == nil {
-			t.Errorf("check(nil, %v, %d) = nil, want a denial for reason %q, as at every other port", denied, port, ReasonClass)
+			t.Errorf("checkAddr(%v, %d) = nil, want a denial for reason %q, as at every other port", denied, port, ReasonClass)
 			continue
 		}
 		if d.Reason != ReasonClass {
-			t.Errorf("check(nil, %v, %d) denied for reason %q, want %q", denied, port, d.Reason, ReasonClass)
+			t.Errorf("checkAddr(%v, %d) denied for reason %q, want %q", denied, port, d.Reason, ReasonClass)
 		}
 		if d.Port != port {
-			t.Errorf("check(nil, %v, %d) = Denial{Port: %d}, want Port %d", denied, port, d.Port, port)
+			t.Errorf("checkAddr(%v, %d) = Denial{Port: %d}, want Port %d", denied, port, d.Port, port)
 		}
 	}
 }

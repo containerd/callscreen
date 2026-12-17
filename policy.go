@@ -29,8 +29,14 @@ import (
 // classSet is a bitmask of address classes, with bit c-1 representing class c.
 type classSet uint64
 
-// bit returns the set containing only c. c must be a defined class.
-func bit(c Class) classSet { return 1 << (c - 1) }
+// bit returns the set containing only c. It returns the empty set for
+// Class(0), which Classify returns for an invalid address.
+func bit(c Class) classSet {
+	if c < 1 {
+		return 0
+	}
+	return 1 << (c - 1)
+}
 
 func (s classSet) has(c Class) bool { return s&bit(c) != 0 }
 
@@ -136,24 +142,24 @@ func New(opts ...Option) (*Policy, error) {
 	return p, nil
 }
 
-// check returns nil for a permitted destination or a Denial for a policy
-// violation. A nil u skips the scheme check. An invalid addr skips address
-// checks.
-//
-// Callers pass check's result to decide to apply report-only mode and invoke
-// the denial callback.
-func (p *Policy) check(u *url.URL, addr netip.Addr, port int) *Denial {
+// checkScheme returns a Denial if the policy does not permit u's scheme, or nil.
+// Callers pass the result to decide to apply report-only mode and invoke the
+// denial callback.
+func (p *Policy) checkScheme(u *url.URL) *Denial {
+	if p.schemePermitted(u.Scheme) {
+		return nil
+	}
+	return &Denial{URL: copyURL(u), Reason: ReasonScheme}
+}
+
+// checkAddr returns a Denial if the class of addr is outside the permitted
+// set, or nil. It denies an invalid addr. Callers pass the result to decide.
+func (p *Policy) checkAddr(addr netip.Addr, port int) *Denial {
 	class := Classify(addr)
-	deny := func(r Reason) *Denial {
-		return &Denial{URL: copyURL(u), Addr: addr, Port: port, Class: class, Reason: r}
+	if p.permitted().has(class) {
+		return nil
 	}
-	if addr.IsValid() && !p.permitted().has(class) {
-		return deny(ReasonClass)
-	}
-	if u != nil && !p.schemePermitted(u.Scheme) {
-		return deny(ReasonScheme)
-	}
-	return nil
+	return &Denial{Addr: addr, Port: port, Class: class, Reason: ReasonClass}
 }
 
 // schemePermitted reports whether the policy permits scheme. It permits https

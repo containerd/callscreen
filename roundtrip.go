@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"net/netip"
 	"net/url"
 	"sync/atomic"
 )
@@ -90,8 +89,7 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		closeReqBody(req)
 		return nil, errors.New("callscreen: RoundTrip: nil request URL")
 	}
-	// The zero address limits this check to the scheme.
-	if d := rt.policy.decide(req.Context(), rt.policy.check(req.URL, netip.Addr{}, 0)); d != nil {
+	if d := rt.policy.decide(req.Context(), rt.policy.checkScheme(req.URL)); d != nil {
 		closeReqBody(req)
 		return nil, d
 	}
