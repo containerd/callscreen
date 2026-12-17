@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"unicode"
 
@@ -109,6 +110,12 @@ func (p *Policy) permitted() classSet {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.classes | p.recorded
+}
+
+func (p *Policy) awaitingTargetClass() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.classes != 0 && p.targetID.name != "" && p.recorded == 0
 }
 
 func (p *Policy) isRecorded() bool {
@@ -212,9 +219,11 @@ type targetAttempt struct {
 
 // targetDial tracks the latest pre-connect check for each address family in a
 // dial to the target: IPv4 (0, including IPv4-mapped IPv6) and IPv6 (1).
-// policy.mu guards attempts across RFC 6555 dial goroutines.
 type targetDial struct {
-	policy   *Policy
+	policy *Policy
+
+	// mu guards attempts across RFC 6555 dial goroutines.
+	mu       sync.Mutex
 	attempts [2]targetAttempt
 }
 
@@ -244,14 +253,17 @@ func dialLane(addr netip.Addr) int {
 	return 1
 }
 
-// recordAttempt records whether veto bypassed the class check for addr. The
-// caller must hold p.mu.
+// recordAttempt records whether veto bypassed the class check for addr.
 func (td *targetDial) recordAttempt(addr netip.Addr, bypassed bool) {
+	td.mu.Lock()
+	defer td.mu.Unlock()
 	td.attempts[dialLane(addr)] = targetAttempt{addr: addr, bypassed: bypassed}
 }
 
 // attemptForPeer returns the latest pre-connect attempt for peer's dialLane
-// index. The caller must hold p.mu.
+// index.
 func (td *targetDial) attemptForPeer(peer netip.Addr) targetAttempt {
+	td.mu.Lock()
+	defer td.mu.Unlock()
 	return td.attempts[dialLane(peer)]
 }

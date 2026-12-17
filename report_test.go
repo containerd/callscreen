@@ -655,9 +655,7 @@ func TestReportOnlyTargetAfterRecordingReportsOnce(t *testing.T) {
 		defer rawConn.Close()
 		conn := rawConn
 		if ap, ok := peerAddrPort(rawConn.RemoteAddr()); ok {
-			p.mu.Lock()
 			attempt := td.attemptForPeer(ap.Addr())
-			p.mu.Unlock()
 			if attempt.bypassed {
 				conn = &targetConn{Conn: rawConn, dialAddr: attempt.addr}
 			}
@@ -790,8 +788,8 @@ func TestOnDenialPanicPropagates(t *testing.T) {
 }
 
 // The callback may acquire the policy's lock to read its state. In the target
-// case, veto acquires that lock to inspect the recorded class and record the
-// dial attempt before decide calls OnDenial.
+// case, veto acquires that lock to inspect the recorded class before decide
+// calls OnDenial.
 func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 	tests := []struct {
 		name string

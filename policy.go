@@ -66,7 +66,7 @@ type Policy struct {
 	// targetID identifies requests and dials to the target.
 	targetID targetID
 
-	// mu guards recorded and targetDial.attempts.
+	// mu guards recorded.
 	mu sync.Mutex
 
 	// recorded contains the derived classes of the target. For an

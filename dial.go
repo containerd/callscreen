@@ -99,9 +99,7 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 	}
 	if td != nil {
 		if ap, ok := peerAddrPort(conn.RemoteAddr()); ok {
-			p.mu.Lock()
 			attempt := td.attemptForPeer(ap.Addr())
-			p.mu.Unlock()
 			if attempt.bypassed {
 				return &targetConn{
 					Conn:     conn,
@@ -173,13 +171,11 @@ func (p *Policy) veto(ctx context.Context, address string) (*Denial, error) {
 	}
 	addr := ap.Addr()
 	if td := targetDialFromContext(ctx); td != nil && td.policy == p {
-		bypass := func() bool {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			bypass := p.classes != 0 && p.targetID.name != "" && p.recorded == 0
-			td.recordAttempt(addr, bypass)
-			return bypass
-		}()
+		// awaitingTargetClass and recordAttempt take separate locks. A class
+		// recorded between the two calls is safe: recorded is set at most once,
+		// and targetConn.Write checks a bypassed connection against it.
+		bypass := p.awaitingTargetClass()
+		td.recordAttempt(addr, bypass)
 		if bypass {
 			return nil, nil
 		}
