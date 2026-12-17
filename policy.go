@@ -58,10 +58,6 @@ type Policy struct {
 	// is set. Only "http" permits http requests.
 	scheme string
 
-	// target is the caller-supplied target URL, or nil when WithTarget is
-	// omitted. Its scheme sets scheme.
-	target *url.URL
-
 	// targetID identifies requests and dials to the target.
 	targetID targetID
 
@@ -109,7 +105,6 @@ func New(opts ...Option) (*Policy, error) {
 	}
 	if c.target != nil {
 		p.scheme = c.target.Scheme
-		p.target = c.target
 		p.targetID = newTargetID(c.target)
 		if p.targetID.addr.IsValid() {
 			p.recorded = bit(Classify(p.targetID.addr))
