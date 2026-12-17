@@ -63,15 +63,15 @@ func toASCII(host string) string {
 }
 
 // isTarget reports whether host matches the policy's target. host must omit
-// the port and, for IPv6 literals, the brackets. A non-ASCII name must be
-// converted by toASCII.
+// the port and, for IPv6 literals, the brackets.
 //
-// Address literals are normalized before comparison. Names are
-// ASCII-lowercased. A trailing DNS root dot is preserved: "registry.example"
-// and "registry.example." are distinct. A non-ASCII target matches the Punycode
-// form of its name: the target "münchen.example.com" matches the host
-// "xn--mnchen-3ya.example.com".
+// Address literals are normalized before comparison. Names are converted by
+// toASCII and ASCII-lowercased. A trailing DNS root dot is preserved:
+// "registry.example" and "registry.example." are distinct. A non-ASCII target
+// matches the Punycode form of its name: the target "münchen.example.com"
+// matches the host "xn--mnchen-3ya.example.com".
 func (p *Policy) isTarget(host string) bool {
+	host = toASCII(host)
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return p.targetID.addr.IsValid() && normalize(addr) == p.targetID.addr
 	}

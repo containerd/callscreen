@@ -112,7 +112,7 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if proxyURL == nil {
 		isTargetHostname := rt.policy.targetID.name != "" &&
-			rt.policy.isTarget(toASCII(req.URL.Hostname()))
+			rt.policy.isTarget(req.URL.Hostname())
 		if !isTargetHostname {
 			return rt.direct.RoundTrip(req)
 		}
