@@ -123,7 +123,6 @@ func (p *fakeProxy) track(conn net.Conn) {
 	p.conns = append(p.conns, conn)
 }
 
-// closeConns closes every connection held by the proxy.
 func (p *fakeProxy) closeConns() {
 	p.mu.Lock()
 	conns := p.conns
@@ -141,7 +140,6 @@ func (p *fakeProxy) setRespond(fn func(io.Writer, recordedRequest)) {
 	p.respond = fn
 }
 
-// url returns the proxy URL.
 func (p *fakeProxy) url() *url.URL {
 	return &url.URL{Scheme: "http", Host: p.ln.Addr().String()}
 }
@@ -149,7 +147,6 @@ func (p *fakeProxy) url() *url.URL {
 // addr returns the proxy's own address and port.
 func (p *fakeProxy) addr() string { return p.ln.Addr().String() }
 
-// recorded returns the requests made to the proxy.
 func (p *fakeProxy) recorded() []recordedRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -307,7 +304,6 @@ func newTLSDestination(t *testing.T, name string, handler http.Handler) *tlsDest
 	return d
 }
 
-// port is the listening port of the destination.
 func (d *tlsDestination) port(t *testing.T) string {
 	t.Helper()
 	_, port, err := net.SplitHostPort(d.srv.Listener.Addr().String())
@@ -643,7 +639,6 @@ func TestProxyRedirectToTheProxyAddressIsDenied(t *testing.T) {
 	proxy.wantRequests(t, desc, "GET "+target)
 }
 
-// proxyPort is the listening port of a fake proxy.
 func proxyPort(t *testing.T, p *fakeProxy) string {
 	t.Helper()
 	_, port, err := net.SplitHostPort(p.addr())

@@ -120,12 +120,13 @@ type classEntry struct {
 	class  Class
 }
 
-// ipv4Table and ipv6Table list address prefixes with their classes. init sorts
-// each table by decreasing prefix length for longest-prefix matching. Addresses
-// outside these prefixes are public. Explicit public entries override the
-// reserved class within 192.0.0.0/24 and 2001::/23.
+// ipv4Table and ipv6Table list address prefixes with their classes.
+// longestPrefixFirst sorts each table by decreasing prefix length for
+// longest-prefix matching. Addresses outside these prefixes are public.
+// Explicit public entries override the reserved class within 192.0.0.0/24 and
+// 2001::/23.
 var (
-	ipv4Table = []classEntry{
+	ipv4Table = longestPrefixFirst([]classEntry{
 		// RFC 1918 defines these private address ranges.
 		{netip.MustParsePrefix("10.0.0.0/8"), ClassPrivate},
 		{netip.MustParsePrefix("172.16.0.0/12"), ClassPrivate},
@@ -167,9 +168,9 @@ var (
 		// These globally reachable prefixes override 192.0.0.0/24.
 		{netip.MustParsePrefix("192.0.0.9/32"), ClassPublic},  // RFC 7723 Port Control Protocol anycast
 		{netip.MustParsePrefix("192.0.0.10/32"), ClassPublic}, // RFC 8155 TURN anycast
-	}
+	})
 
-	ipv6Table = []classEntry{
+	ipv6Table = longestPrefixFirst([]classEntry{
 		{netip.MustParsePrefix("fc00::/7"), ClassPrivate},  // RFC 4193 unique local
 		{netip.MustParsePrefix("fec0::/10"), ClassPrivate}, // RFC 3879 deprecated site-local
 
@@ -212,15 +213,14 @@ var (
 		{netip.MustParsePrefix("2001:4:112::/48"), ClassPublic}, // RFC 7535 AS112-v6
 		{netip.MustParsePrefix("2001:20::/28"), ClassPublic},    // RFC 7343 ORCHIDv2
 		{netip.MustParsePrefix("2001:30::/28"), ClassPublic},    // RFC 9374 drone remote ID entity tags
-	}
+	})
 )
 
-func init() {
-	byLengthDescending := func(a, b classEntry) int {
+func longestPrefixFirst(table []classEntry) []classEntry {
+	slices.SortStableFunc(table, func(a, b classEntry) int {
 		return b.prefix.Bits() - a.prefix.Bits()
-	}
-	slices.SortStableFunc(ipv4Table, byLengthDescending)
-	slices.SortStableFunc(ipv6Table, byLengthDescending)
+	})
+	return table
 }
 
 // Classify reports which class addr belongs to. It ignores any IPv6 zone and
@@ -232,10 +232,7 @@ func Classify(addr netip.Addr) Class {
 	if !addr.IsValid() {
 		return Class(0)
 	}
-	// netip.Prefix.Contains rejects zoned addresses. Classification depends
-	// on the address alone.
-	addr = addr.WithZone("")
-	addr = unwrapEmbedded(addr)
+	addr = normalize(addr)
 
 	table := ipv6Table
 	if addr.Is4() {

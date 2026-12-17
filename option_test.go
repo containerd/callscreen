@@ -224,9 +224,6 @@ func TestNewBaseline(t *testing.T) {
 			if p.targetID != tt.wantTargetID {
 				t.Errorf("New() with %s: targetID = %+v, want %+v", tt.name, p.targetID, tt.wantTargetID)
 			}
-			if wantNilTarget := tt.wantTargetID == (targetID{}); (p.target == nil) != wantNilTarget {
-				t.Errorf("New() with %s: target == nil is %v, want %v", tt.name, p.target == nil, wantNilTarget)
-			}
 			if p.scheme != tt.wantScheme {
 				t.Errorf("New() with %s: scheme baseline = %q, want %q", tt.name, p.scheme, tt.wantScheme)
 			}

@@ -26,7 +26,6 @@ import (
 	"testing"
 )
 
-// mustParseURL parses rawURL or fails the test.
 func mustParseURL(t *testing.T, rawURL string) *url.URL {
 	t.Helper()
 	u, err := url.Parse(rawURL)

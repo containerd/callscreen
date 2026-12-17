@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"net/netip"
 	"net/url"
 	"sync/atomic"
 )
@@ -38,19 +37,15 @@ import (
 // context's values and drops its cancellation (see Transport.getConn in
 // net/http).
 type requestState struct {
-	// proxy is the proxy that RoundTrip chose for the request URL.
 	proxy *url.URL
 }
 
-// stateKey identifies requestState values in a context.
 type stateKey struct{}
 
-// withState returns a context derived from ctx that contains st.
 func withState(ctx context.Context, st *requestState) context.Context {
 	return context.WithValue(ctx, stateKey{}, st)
 }
 
-// stateFromContext returns the request state stored in ctx, or nil.
 func stateFromContext(ctx context.Context) *requestState {
 	st, _ := ctx.Value(stateKey{}).(*requestState)
 	return st
@@ -59,7 +54,6 @@ func stateFromContext(ctx context.Context) *requestState {
 // roundTripper checks each request's scheme, including redirect hops. The
 // dialer receives only a host and port; the scheme is available here.
 type roundTripper struct {
-	// policy supplies the request and dial checks.
 	policy *Policy
 
 	// direct handles the requests for which the caller's Proxy function
@@ -95,8 +89,7 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		closeReqBody(req)
 		return nil, errors.New("callscreen: RoundTrip: nil request URL")
 	}
-	// The zero address limits this check to the scheme.
-	if d := rt.policy.decide(req.Context(), rt.policy.check(req.URL, netip.Addr{}, 0)); d != nil {
+	if d := rt.policy.decide(req.Context(), rt.policy.checkScheme(req.URL)); d != nil {
 		closeReqBody(req)
 		return nil, d
 	}
@@ -119,7 +112,7 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if proxyURL == nil {
 		isTargetHostname := rt.policy.targetID.name != "" &&
-			rt.policy.isTarget(toASCII(req.URL.Hostname()))
+			rt.policy.isTarget(req.URL.Hostname())
 		if !isTargetHostname {
 			return rt.direct.RoundTrip(req)
 		}

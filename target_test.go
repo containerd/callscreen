@@ -60,7 +60,6 @@ func classesOf(s classSet) []Class {
 	return cs
 }
 
-// recordedClasses returns the recorded target classes.
 func recordedClasses(p *Policy) classSet {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -269,11 +268,11 @@ func TestPolicyTargetAddressLiteralRecordsAtConstruction(t *testing.T) {
 	if got := ln.accepted(t); len(got) != 1 {
 		t.Errorf("%s: the listener accepted connections from %q, want one connection", describeDial(address), got)
 	}
-	if d := p.check(nil, other, 443); d != nil {
-		t.Errorf(`check(nil, %v, 443) with target "http://127.0.0.1:5000" = %v, want nil`, other, d)
+	if d := p.checkAddr(other, 443); d != nil {
+		t.Errorf(`checkAddr(%v, 443) with target "http://127.0.0.1:5000" = %v, want nil`, other, d)
 	}
-	if d := p.check(nil, metadata, 443); d == nil {
-		t.Errorf(`check(nil, %v, 443) with target "http://127.0.0.1:5000" = nil, want a denial`, metadata)
+	if d := p.checkAddr(metadata, 443); d == nil {
+		t.Errorf(`checkAddr(%v, 443) with target "http://127.0.0.1:5000" = nil, want a denial`, metadata)
 	}
 }
 
@@ -317,8 +316,8 @@ func TestPolicyTargetRecordsClassOnFirstConnection(t *testing.T) {
 	metadata := netip.MustParseAddr("169.254.169.254")
 	other := "http://" + hostPort("other.callscreen.test.", port) + "/v2/"
 
-	if d := p.check(nil, netip.MustParseAddr("127.0.0.2"), 443); d == nil {
-		t.Fatalf("check(nil, 127.0.0.2, 443) before the target responded = nil, want a denial")
+	if d := p.checkAddr(netip.MustParseAddr("127.0.0.2"), 443); d == nil {
+		t.Fatalf("checkAddr(127.0.0.2, 443) before the target responded = nil, want a denial")
 	}
 
 	req, err := http.NewRequest("GET", target, nil)
@@ -334,8 +333,8 @@ func TestPolicyTargetRecordsClassOnFirstConnection(t *testing.T) {
 	if got, want := recordedClasses(p), bit(ClassLoopback); got != want {
 		t.Errorf("RoundTrip(GET %s) connecting to 127.0.0.1 recorded %v, want %v", target, classesOf(got), classesOf(want))
 	}
-	if d := p.check(nil, metadata, 443); d == nil {
-		t.Errorf("check(nil, %v, 443) after recording loopback = nil, want a denial", metadata)
+	if d := p.checkAddr(metadata, 443); d == nil {
+		t.Errorf("checkAddr(%v, 443) after recording loopback = nil, want a denial", metadata)
 	}
 
 	otherReq, err := http.NewRequest("GET", other, nil)
@@ -794,15 +793,9 @@ func TestPolicyFinishTargetRequestRecordsOnceUnderConcurrentCalls(t *testing.T) 
 
 	// Each address has a distinct class, identifying the call that
 	// recorded it.
-	addrs := []string{
-		"93.184.216.34",   // public
-		"10.0.0.1",        // private
-		"127.0.0.1",       // loopback
-		"169.254.0.1",     // link-local
-		"100.64.0.1",      // carrier-nat
-		"169.254.169.254", // metadata
-		"192.0.2.1",       // testing
-		"240.0.0.1",       // reserved
+	var addrs []string
+	for c := ClassPublic; c <= ClassReserved; c++ {
+		addrs = append(addrs, classAddr[c])
 	}
 	p := mustPolicy(t, WithTarget("https://registry.callscreen.test."))
 	{

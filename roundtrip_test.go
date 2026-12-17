@@ -87,8 +87,7 @@ func TestRoundTripChecksEveryRedirectHop(t *testing.T) {
 	tests := []struct {
 		name string
 
-		opts []Option
-		// wantDenied is whether the http hop is denied.
+		opts       []Option
 		wantDenied bool
 	}{
 		{

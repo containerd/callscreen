@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"unicode"
 
@@ -38,7 +39,6 @@ type targetID struct {
 	name string
 }
 
-// newTargetID returns the identity of the target URL u.
 func newTargetID(u *url.URL) targetID {
 	host := toASCII(u.Hostname())
 	if addr, err := netip.ParseAddr(host); err == nil {
@@ -63,15 +63,15 @@ func toASCII(host string) string {
 }
 
 // isTarget reports whether host matches the policy's target. host must omit
-// the port and, for IPv6 literals, the brackets. A non-ASCII name must be
-// converted by toASCII.
+// the port and, for IPv6 literals, the brackets.
 //
-// Address literals are normalized before comparison. Names are
-// ASCII-lowercased. A trailing DNS root dot is preserved: "registry.example"
-// and "registry.example." are distinct. A non-ASCII target matches the Punycode
-// form of its name: the target "münchen.example.com" matches the host
-// "xn--mnchen-3ya.example.com".
+// Address literals are normalized before comparison. Names are converted by
+// toASCII and ASCII-lowercased. A trailing DNS root dot is preserved:
+// "registry.example" and "registry.example." are distinct. A non-ASCII target
+// matches the Punycode form of its name: the target "münchen.example.com"
+// matches the host "xn--mnchen-3ya.example.com".
 func (p *Policy) isTarget(host string) bool {
+	host = toASCII(host)
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return p.targetID.addr.IsValid() && normalize(addr) == p.targetID.addr
 	}
@@ -112,7 +112,12 @@ func (p *Policy) permitted() classSet {
 	return p.classes | p.recorded
 }
 
-// isRecorded reports whether the policy has recorded a class for the target.
+func (p *Policy) awaitingTargetClass() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.classes != 0 && p.targetID.name != "" && p.recorded == 0
+}
+
 func (p *Policy) isRecorded() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -203,8 +208,6 @@ func unwrapTargetConn(c net.Conn) *targetConn {
 	return t
 }
 
-// targetDialKey is the context key for the *targetDial carried by a dial to
-// the target.
 type targetDialKey struct{}
 
 // targetAttempt records a pre-connect check in veto and whether veto bypassed
@@ -216,13 +219,14 @@ type targetAttempt struct {
 
 // targetDial tracks the latest pre-connect check for each address family in a
 // dial to the target: IPv4 (0, including IPv4-mapped IPv6) and IPv6 (1).
-// policy.mu guards attempts across RFC 6555 dial goroutines.
 type targetDial struct {
-	policy   *Policy
+	policy *Policy
+
+	// mu guards attempts across RFC 6555 dial goroutines.
+	mu       sync.Mutex
 	attempts [2]targetAttempt
 }
 
-// withTargetDial returns a copy of ctx carrying a new targetDial bound to p.
 // net.Dialer passes the dial's context values to ControlContext.
 func withTargetDial(ctx context.Context, p *Policy) (context.Context, *targetDial) {
 	td := &targetDial{policy: p}
@@ -234,7 +238,6 @@ func withoutTargetDial(ctx context.Context) context.Context {
 	return context.WithValue(ctx, targetDialKey{}, (*targetDial)(nil))
 }
 
-// targetDialFromContext returns the targetDial stored in ctx, or nil.
 func targetDialFromContext(ctx context.Context) *targetDial {
 	td, _ := ctx.Value(targetDialKey{}).(*targetDial)
 	return td
@@ -250,14 +253,17 @@ func dialLane(addr netip.Addr) int {
 	return 1
 }
 
-// recordAttempt records whether veto bypassed the class check for addr. The
-// caller must hold p.mu.
+// recordAttempt records whether veto bypassed the class check for addr.
 func (td *targetDial) recordAttempt(addr netip.Addr, bypassed bool) {
+	td.mu.Lock()
+	defer td.mu.Unlock()
 	td.attempts[dialLane(addr)] = targetAttempt{addr: addr, bypassed: bypassed}
 }
 
 // attemptForPeer returns the latest pre-connect attempt for peer's dialLane
-// index. The caller must hold p.mu.
+// index.
 func (td *targetDial) attemptForPeer(peer netip.Addr) targetAttempt {
+	td.mu.Lock()
+	defer td.mu.Unlock()
 	return td.attempts[dialLane(peer)]
 }

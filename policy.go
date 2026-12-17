@@ -22,17 +22,21 @@ import (
 	"net/netip"
 	"net/url"
 	"sync"
-	"syscall"
 	"time"
 )
 
 // classSet is a bitmask of address classes, with bit c-1 representing class c.
 type classSet uint64
 
-// bit returns the set containing only c. c must be a defined class.
-func bit(c Class) classSet { return 1 << (c - 1) }
+// bit returns the set containing only c. It returns the empty set for
+// Class(0), which Classify returns for an invalid address.
+func bit(c Class) classSet {
+	if c < 1 {
+		return 0
+	}
+	return 1 << (c - 1)
+}
 
-// has reports whether c is in the set.
 func (s classSet) has(c Class) bool { return s&bit(c) != 0 }
 
 // A Policy checks destination addresses and URL schemes against a baseline
@@ -54,14 +58,10 @@ type Policy struct {
 	// is set. Only "http" permits http requests.
 	scheme string
 
-	// target is the caller-supplied target URL, or nil when WithTarget is
-	// omitted. Its scheme sets scheme.
-	target *url.URL
-
 	// targetID identifies requests and dials to the target.
 	targetID targetID
 
-	// mu guards recorded and targetDial.attempts.
+	// mu guards recorded.
 	mu sync.Mutex
 
 	// recorded contains the derived classes of the target. For an
@@ -71,12 +71,9 @@ type Policy struct {
 	// empty until then. The permitted set is classes plus recorded.
 	recorded classSet
 
-	// dialer is a non-nil copy of the configured dialer. The caller's
-	// control hooks are saved in callerControlContext and callerControl
-	// to run after the policy check.
-	dialer               *net.Dialer
-	callerControlContext func(context.Context, string, string, syscall.RawConn) error
-	callerControl        func(string, string, syscall.RawConn) error
+	// dialer is a non-nil copy of the configured dialer. Its ControlContext
+	// checks the policy and then runs the caller's control hooks.
+	dialer *net.Dialer
 
 	// proxyDialer connects to proxies using the caller's dial settings and
 	// control hooks. Proxy addresses are exempt from policy checks.
@@ -108,54 +105,49 @@ func New(opts ...Option) (*Policy, error) {
 	}
 	if c.target != nil {
 		p.scheme = c.target.Scheme
-		p.target = c.target
 		p.targetID = newTargetID(c.target)
 		if p.targetID.addr.IsValid() {
-			// An address literal can be classified at construction.
 			p.recorded = bit(Classify(p.targetID.addr))
 		}
 	}
-	p.dialer = c.dialer
-	p.dialerSupplied = c.dialer != nil
-	if p.dialer == nil {
-		// http.DefaultTransport dials with these settings.
-		p.dialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	}
-	p.callerControlContext, p.dialer.ControlContext = p.dialer.ControlContext, nil
-	p.callerControl, p.dialer.Control = p.dialer.Control, nil
 	p.reportOnly = c.reportOnly
 	p.onDenial = c.onDenial
-	// Proxy connections retain the caller's control hooks and bypass the
+	p.dialerSupplied = c.dialer != nil
+	d := c.dialer
+	if d == nil {
+		// http.DefaultTransport dials with these settings.
+		d = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	}
+	// Proxy connections keep the caller's control hooks and bypass the
 	// policy check.
-	proxyDialer := *p.dialer
-	proxyDialer.ControlContext = p.callerControlContext
-	proxyDialer.Control = p.callerControl
+	proxyDialer := *d
 	p.proxyDialer = &proxyDialer
 	// ControlContext checks the policy immediately before connect, then
 	// runs the caller's control hooks.
-	p.dialer.ControlContext = p.controlContext()
+	d.ControlContext, d.Control = p.controlContext(d.ControlContext, d.Control), nil
+	p.dialer = d
 	p.self = p
 	return p, nil
 }
 
-// check returns nil for a permitted destination or a Denial for a policy
-// violation. A nil u skips the scheme check. An invalid addr skips address
-// checks.
-//
-// Callers pass check's result to decide to apply report-only mode and invoke
-// the denial callback.
-func (p *Policy) check(u *url.URL, addr netip.Addr, port int) *Denial {
+// checkScheme returns a Denial if the policy does not permit u's scheme, or nil.
+// Callers pass the result to decide to apply report-only mode and invoke the
+// denial callback.
+func (p *Policy) checkScheme(u *url.URL) *Denial {
+	if p.schemePermitted(u.Scheme) {
+		return nil
+	}
+	return &Denial{URL: copyURL(u), Reason: ReasonScheme}
+}
+
+// checkAddr returns a Denial if the class of addr is outside the permitted
+// set, or nil. It denies an invalid addr. Callers pass the result to decide.
+func (p *Policy) checkAddr(addr netip.Addr, port int) *Denial {
 	class := Classify(addr)
-	deny := func(r Reason) *Denial {
-		return &Denial{URL: copyURL(u), Addr: addr, Port: port, Class: class, Reason: r}
+	if p.permitted().has(class) {
+		return nil
 	}
-	if addr.IsValid() && !p.permitted().has(class) {
-		return deny(ReasonClass)
-	}
-	if u != nil && !p.schemePermitted(u.Scheme) {
-		return deny(ReasonScheme)
-	}
-	return nil
+	return &Denial{Addr: addr, Port: port, Class: class, Reason: ReasonClass}
 }
 
 // schemePermitted reports whether the policy permits scheme. It permits https
@@ -176,5 +168,6 @@ func normalize(addr netip.Addr) netip.Addr {
 	if !addr.IsValid() {
 		return addr
 	}
+	// netip.Prefix.Contains rejects zoned addresses.
 	return unwrapEmbedded(addr.WithZone(""))
 }

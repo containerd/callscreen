@@ -106,7 +106,6 @@ func (r *denialRecorder) only(t *testing.T, desc string) *Denial {
 	return got[0]
 }
 
-// serverPort is the listening port of a test server.
 func serverPort(t *testing.T, srv *httptest.Server) int {
 	t.Helper()
 	tcp, ok := srv.Listener.Addr().(*net.TCPAddr)
@@ -116,7 +115,6 @@ func serverPort(t *testing.T, srv *httptest.Server) int {
 	return tcp.Port
 }
 
-// reportOnlyOpts appends ReportOnly when reportOnly is true.
 func reportOnlyOpts(reportOnly bool, opts ...Option) []Option {
 	if reportOnly {
 		return append(opts, ReportOnly())
@@ -347,10 +345,8 @@ func TestOnDenialReportsTheDestination(t *testing.T) {
 func TestOnDenialNotCalledForAPermittedDestination(t *testing.T) {
 	clearProxyEnv(t)
 	tests := []struct {
-		name string
-		// proxied is whether the request goes through a proxy.
-		proxied bool
-		// wantBody is what the request answers with.
+		name     string
+		proxied  bool
 		wantBody string
 	}{
 		{name: "direct", wantBody: lastHopBody},
@@ -644,7 +640,7 @@ func TestReportOnlyTargetAfterRecordingReportsOnce(t *testing.T) {
 			ReportOnly(),
 		)
 		ctx, td := withTargetDial(context.Background(), p)
-		ctrl := p.controlContext()
+		ctrl := p.dialer.ControlContext
 		if err := ctrl(ctx, "tcp4", hostPort("127.0.0.1", port), nil); err != nil {
 			t.Fatalf("candidate 1 controlContext = %v, want nil", err)
 		}
@@ -659,9 +655,7 @@ func TestReportOnlyTargetAfterRecordingReportsOnce(t *testing.T) {
 		defer rawConn.Close()
 		conn := rawConn
 		if ap, ok := peerAddrPort(rawConn.RemoteAddr()); ok {
-			p.mu.Lock()
 			attempt := td.attemptForPeer(ap.Addr())
-			p.mu.Unlock()
 			if attempt.bypassed {
 				conn = &targetConn{Conn: rawConn, dialAddr: attempt.addr}
 			}
@@ -794,17 +788,16 @@ func TestOnDenialPanicPropagates(t *testing.T) {
 }
 
 // The callback may acquire the policy's lock to read its state. In the target
-// case, veto acquires that lock to inspect the recorded class and record the
-// dial attempt before decide calls OnDenial.
+// case, veto acquires that lock to inspect the recorded class before decide
+// calls OnDenial.
 func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 	tests := []struct {
 		name string
 		opts []Option
-		// recorded is an address whose class the policy records for the target
-		// before the dial, or "".
-		recorded string
-		host     string
-		answer   []string
+		// recordedAddr is recorded for the target before the dial, or "".
+		recordedAddr string
+		host         string
+		answer       []string
 	}{
 		{
 			name:   "the address class rule in the dialer",
@@ -813,11 +806,11 @@ func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 			answer: []string{"10.0.0.1"},
 		},
 		{
-			name:     "the target's answer after recording",
-			opts:     []Option{WithTarget("https://host.callscreen.test.")},
-			recorded: "127.0.0.1",
-			host:     "host.callscreen.test.",
-			answer:   []string{"10.0.0.1"},
+			name:         "the target's answer after recording",
+			opts:         []Option{WithTarget("https://host.callscreen.test.")},
+			recordedAddr: "127.0.0.1",
+			host:         "host.callscreen.test.",
+			answer:       []string{"10.0.0.1"},
 		},
 	}
 	for _, tt := range tests {
@@ -835,8 +828,8 @@ func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 				}),
 			}, tt.opts...)
 			p = mustPolicy(t, opts...)
-			if tt.recorded != "" {
-				recordTargetConnect(t, p, tt.recorded)
+			if tt.recordedAddr != "" {
+				recordTargetConnect(t, p, tt.recordedAddr)
 			}
 			address := net.JoinHostPort(tt.host, "443")
 			desc := `dialContext("tcp", "` + address + `") with an OnDenial that reads the policy, denied by ` + tt.name
@@ -914,9 +907,8 @@ type reportCtxKey struct{}
 func TestOnDenialReceivesTheRequestContext(t *testing.T) {
 	const want = "the caller's value"
 	tests := []struct {
-		name string
-		opts []Option
-		// target is the request URL.
+		name   string
+		opts   []Option
 		target func(port int) string
 		// wantReason says which enforcement point raises the denial.
 		wantReason Reason

@@ -91,7 +91,7 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 	if d == nil {
 		// A zero Policy permits no address class. This dialer refuses
 		// every address.
-		d = &net.Dialer{ControlContext: p.controlContext()}
+		d = &net.Dialer{ControlContext: p.controlContext(nil, nil)}
 	}
 	conn, err := d.DialContext(ctx, network, address)
 	if err != nil {
@@ -99,9 +99,7 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 	}
 	if td != nil {
 		if ap, ok := peerAddrPort(conn.RemoteAddr()); ok {
-			p.mu.Lock()
 			attempt := td.attemptForPeer(ap.Addr())
-			p.mu.Unlock()
 			if attempt.bypassed {
 				return &targetConn{
 					Conn:     conn,
@@ -117,7 +115,6 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 	return conn, nil
 }
 
-// peerAddrPort extracts an IP address and port from a connected peer's net.Addr.
 func peerAddrPort(addr net.Addr) (netip.AddrPort, bool) {
 	if addr == nil {
 		return netip.AddrPort{}, false
@@ -132,17 +129,15 @@ func peerAddrPort(addr net.Addr) (netip.AddrPort, bool) {
 	return netip.AddrPort{}, false
 }
 
-// controlContext returns a hook that checks the address before calling the
-// caller's ControlContext or Control hook. net.Dialer calls it for each
-// candidate address immediately before connect, including both address
-// families in an RFC 6555 race.
+// controlContext returns a hook that checks the address before calling
+// callerContext or callerPlain, the caller's ControlContext and Control hooks.
+// net.Dialer calls it for each candidate address immediately before connect,
+// including both address families in an RFC 6555 race.
 //
 // The hook returns an error directly for an unparseable address parameter
 // without calling decide or the caller's hook. decide reports class denials
 // in report-only mode and permits the caller's hook to run.
-func (p *Policy) controlContext() func(context.Context, string, string, syscall.RawConn) error {
-	callerContext := p.callerControlContext
-	callerPlain := p.callerControl
+func (p *Policy) controlContext(callerContext func(context.Context, string, string, syscall.RawConn) error, callerPlain func(string, string, syscall.RawConn) error) func(context.Context, string, string, syscall.RawConn) error {
 	return func(ctx context.Context, network, address string, c syscall.RawConn) error {
 		denial, err := p.veto(ctx, address)
 		if err != nil {
@@ -174,19 +169,16 @@ func (p *Policy) veto(ctx context.Context, address string) (*Denial, error) {
 	}
 	addr := ap.Addr()
 	if td := targetDialFromContext(ctx); td != nil && td.policy == p {
-		bypass := func() bool {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			bypass := p.classes != 0 && p.targetID.name != "" && p.recorded == 0
-			td.recordAttempt(addr, bypass)
-			return bypass
-		}()
+		// awaitingTargetClass and recordAttempt take separate locks. A class
+		// recorded between the two calls is safe: recorded is set at most once,
+		// and targetConn.Write checks a bypassed connection against it.
+		bypass := p.awaitingTargetClass()
+		td.recordAttempt(addr, bypass)
 		if bypass {
 			return nil, nil
 		}
 	}
-	// The dialer receives an address. This check omits the URL scheme.
-	return p.check(nil, addr, int(ap.Port())), nil
+	return p.checkAddr(addr, int(ap.Port())), nil
 }
 
 // parseControlAddr parses an address passed to ControlContext into a
