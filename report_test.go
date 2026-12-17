@@ -794,11 +794,10 @@ func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 	tests := []struct {
 		name string
 		opts []Option
-		// recorded is an address whose class the policy records for the target
-		// before the dial, or "".
-		recorded string
-		host     string
-		answer   []string
+		// recordedAddr is recorded for the target before the dial, or "".
+		recordedAddr string
+		host         string
+		answer       []string
 	}{
 		{
 			name:   "the address class rule in the dialer",
@@ -807,11 +806,11 @@ func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 			answer: []string{"10.0.0.1"},
 		},
 		{
-			name:     "the target's answer after recording",
-			opts:     []Option{WithTarget("https://host.callscreen.test.")},
-			recorded: "127.0.0.1",
-			host:     "host.callscreen.test.",
-			answer:   []string{"10.0.0.1"},
+			name:         "the target's answer after recording",
+			opts:         []Option{WithTarget("https://host.callscreen.test.")},
+			recordedAddr: "127.0.0.1",
+			host:         "host.callscreen.test.",
+			answer:       []string{"10.0.0.1"},
 		},
 	}
 	for _, tt := range tests {
@@ -829,8 +828,8 @@ func TestOnDenialRunsOutsideThePolicyLock(t *testing.T) {
 				}),
 			}, tt.opts...)
 			p = mustPolicy(t, opts...)
-			if tt.recorded != "" {
-				recordTargetConnect(t, p, tt.recorded)
+			if tt.recordedAddr != "" {
+				recordTargetConnect(t, p, tt.recordedAddr)
 			}
 			address := net.JoinHostPort(tt.host, "443")
 			desc := `dialContext("tcp", "` + address + `") with an OnDenial that reads the policy, denied by ` + tt.name

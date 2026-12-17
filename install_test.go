@@ -402,27 +402,25 @@ func TestWrapKeepsHTTP2(t *testing.T) {
 	http1And2.SetHTTP1(true)
 	http1And2.SetHTTP2(true)
 	tests := []struct {
-		name string
-		base func() *http.Transport
-		opts []Option
-		// heuristic marks a row whose transport must have the shape net/http's
-		// default HTTP/2 check applies to.
-		heuristic bool
-		wantMajor int
+		name                  string
+		base                  func() *http.Transport
+		opts                  []Option
+		usesDefaultHTTP2Check bool
+		wantMajor             int
 	}{
 		{
-			name:      "the default heuristic gives the transport HTTP/2",
-			base:      func() *http.Transport { return &http.Transport{MaxIdleConns: 50} },
-			heuristic: true,
-			wantMajor: 2,
+			name:                  "the default heuristic gives the transport HTTP/2",
+			base:                  func() *http.Transport { return &http.Transport{MaxIdleConns: 50} },
+			usesDefaultHTTP2Check: true,
+			wantMajor:             2,
 		},
 		{
 			name: "an empty TLSNextProto turns HTTP/2 off",
 			base: func() *http.Transport {
 				return &http.Transport{TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{}}
 			},
-			heuristic: true,
-			wantMajor: 1,
+			usesDefaultHTTP2Check: true,
+			wantMajor:             1,
 		},
 		{
 			name: "ForceAttemptHTTP2 enables HTTP/2 on a transport with a dialer and TLS config",
@@ -444,7 +442,7 @@ func TestWrapKeepsHTTP2(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			base := tt.base()
-			if tt.heuristic && (base.TLSClientConfig != nil || base.ForceAttemptHTTP2 || base.Protocols != nil || base.DialContext != nil || base.Dial != nil) { //nolint:staticcheck // the test reads deprecated Dial, which net/http's HTTP/2 heuristic also reads
+			if tt.usesDefaultHTTP2Check && (base.TLSClientConfig != nil || base.ForceAttemptHTTP2 || base.Protocols != nil || base.DialContext != nil || base.Dial != nil) { //nolint:staticcheck // the test reads deprecated Dial, which net/http's HTTP/2 heuristic also reads
 				t.Fatalf("the transport under test is not in the shape read by net/http's HTTP/2 heuristic: TLSClientConfig %v, ForceAttemptHTTP2 %v, Protocols %v, DialContext %v, Dial %v", base.TLSClientConfig != nil, base.ForceAttemptHTTP2, base.Protocols, base.DialContext != nil, base.Dial != nil) //nolint:staticcheck // the test reads deprecated Dial, which net/http's HTTP/2 heuristic also reads
 			}
 			p := mustPolicy(t, append([]Option{WithTarget("https://127.0.0.1")}, tt.opts...)...)

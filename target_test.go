@@ -793,15 +793,9 @@ func TestPolicyFinishTargetRequestRecordsOnceUnderConcurrentCalls(t *testing.T) 
 
 	// Each address has a distinct class, identifying the call that
 	// recorded it.
-	addrs := []string{
-		"93.184.216.34",   // public
-		"10.0.0.1",        // private
-		"127.0.0.1",       // loopback
-		"169.254.0.1",     // link-local
-		"100.64.0.1",      // carrier-nat
-		"169.254.169.254", // metadata
-		"192.0.2.1",       // testing
-		"240.0.0.1",       // reserved
+	var addrs []string
+	for c := ClassPublic; c <= ClassReserved; c++ {
+		addrs = append(addrs, classAddr[c])
 	}
 	p := mustPolicy(t, WithTarget("https://registry.callscreen.test."))
 	{
