@@ -17,7 +17,6 @@ jobs:
   linters:
     permissions:
       contents: read # for actions/checkout to fetch code
-      pull-requests: read
     name: Linters
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
