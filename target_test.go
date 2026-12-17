@@ -60,7 +60,6 @@ func classesOf(s classSet) []Class {
 	return cs
 }
 
-// recordedClasses returns the recorded target classes.
 func recordedClasses(p *Policy) classSet {
 	p.mu.Lock()
 	defer p.mu.Unlock()

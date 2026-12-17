@@ -38,7 +38,6 @@ type targetID struct {
 	name string
 }
 
-// newTargetID returns the identity of the target URL u.
 func newTargetID(u *url.URL) targetID {
 	host := toASCII(u.Hostname())
 	if addr, err := netip.ParseAddr(host); err == nil {
@@ -112,7 +111,6 @@ func (p *Policy) permitted() classSet {
 	return p.classes | p.recorded
 }
 
-// isRecorded reports whether the policy has recorded a class for the target.
 func (p *Policy) isRecorded() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -203,8 +201,6 @@ func unwrapTargetConn(c net.Conn) *targetConn {
 	return t
 }
 
-// targetDialKey is the context key for the *targetDial carried by a dial to
-// the target.
 type targetDialKey struct{}
 
 // targetAttempt records a pre-connect check in veto and whether veto bypassed
@@ -222,7 +218,6 @@ type targetDial struct {
 	attempts [2]targetAttempt
 }
 
-// withTargetDial returns a copy of ctx carrying a new targetDial bound to p.
 // net.Dialer passes the dial's context values to ControlContext.
 func withTargetDial(ctx context.Context, p *Policy) (context.Context, *targetDial) {
 	td := &targetDial{policy: p}
@@ -234,7 +229,6 @@ func withoutTargetDial(ctx context.Context) context.Context {
 	return context.WithValue(ctx, targetDialKey{}, (*targetDial)(nil))
 }
 
-// targetDialFromContext returns the targetDial stored in ctx, or nil.
 func targetDialFromContext(ctx context.Context) *targetDial {
 	td, _ := ctx.Value(targetDialKey{}).(*targetDial)
 	return td

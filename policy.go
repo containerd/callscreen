@@ -32,7 +32,6 @@ type classSet uint64
 // bit returns the set containing only c. c must be a defined class.
 func bit(c Class) classSet { return 1 << (c - 1) }
 
-// has reports whether c is in the set.
 func (s classSet) has(c Class) bool { return s&bit(c) != 0 }
 
 // A Policy checks destination addresses and URL schemes against a baseline
@@ -111,7 +110,6 @@ func New(opts ...Option) (*Policy, error) {
 		p.target = c.target
 		p.targetID = newTargetID(c.target)
 		if p.targetID.addr.IsValid() {
-			// An address literal can be classified at construction.
 			p.recorded = bit(Classify(p.targetID.addr))
 		}
 	}

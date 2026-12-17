@@ -106,7 +106,6 @@ func (r *denialRecorder) only(t *testing.T, desc string) *Denial {
 	return got[0]
 }
 
-// serverPort is the listening port of a test server.
 func serverPort(t *testing.T, srv *httptest.Server) int {
 	t.Helper()
 	tcp, ok := srv.Listener.Addr().(*net.TCPAddr)
@@ -116,7 +115,6 @@ func serverPort(t *testing.T, srv *httptest.Server) int {
 	return tcp.Port
 }
 
-// reportOnlyOpts appends ReportOnly when reportOnly is true.
 func reportOnlyOpts(reportOnly bool, opts ...Option) []Option {
 	if reportOnly {
 		return append(opts, ReportOnly())
@@ -347,10 +345,8 @@ func TestOnDenialReportsTheDestination(t *testing.T) {
 func TestOnDenialNotCalledForAPermittedDestination(t *testing.T) {
 	clearProxyEnv(t)
 	tests := []struct {
-		name string
-		// proxied is whether the request goes through a proxy.
-		proxied bool
-		// wantBody is what the request answers with.
+		name     string
+		proxied  bool
 		wantBody string
 	}{
 		{name: "direct", wantBody: lastHopBody},
@@ -914,9 +910,8 @@ type reportCtxKey struct{}
 func TestOnDenialReceivesTheRequestContext(t *testing.T) {
 	const want = "the caller's value"
 	tests := []struct {
-		name string
-		opts []Option
-		// target is the request URL.
+		name   string
+		opts   []Option
 		target func(port int) string
 		// wantReason says which enforcement point raises the denial.
 		wantReason Reason

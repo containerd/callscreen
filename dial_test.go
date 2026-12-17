@@ -85,7 +85,6 @@ func listen(t *testing.T, addr string) *testListener {
 	return l
 }
 
-// port returns the listener's port.
 func (l *testListener) port(t *testing.T) int {
 	t.Helper()
 	ap, err := netip.ParseAddrPort(l.ln.Addr().String())
@@ -197,7 +196,6 @@ func freeDualStackPort(t *testing.T) int {
 	return 0
 }
 
-// usableIPv6Loopback reports whether the machine can listen on ::1.
 func usableIPv6Loopback(t *testing.T) bool {
 	t.Helper()
 	ln, err := net.Listen("tcp6", "[::1]:0")

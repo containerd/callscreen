@@ -14,13 +14,10 @@ permissions:
 
 jobs:
 
-  #
-  # golangci-lint
-  #
   linters:
     permissions:
       contents: read # for actions/checkout to fetch code
-      pull-requests: read # for golangci/golangci-lint-action to fetch pull requests
+      pull-requests: read
     name: Linters
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -42,9 +39,6 @@ jobs:
           version: v2.14.0
           skip-cache: true
 
-  #
-  # Project checks
-  #
   project:
     name: Project Checks
     if: github.repository == 'containerd/callscreen'

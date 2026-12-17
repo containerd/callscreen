@@ -41,7 +41,6 @@ import (
 // rejects it.
 type funcRoundTripper func(*http.Request) (*http.Response, error)
 
-// RoundTrip calls f.
 func (f funcRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // mustWrap returns the RoundTripper from p.Wrap on an empty transport.
@@ -409,7 +408,6 @@ func TestWrapKeepsHTTP2(t *testing.T) {
 		// heuristic marks a row whose transport must have the shape net/http's
 		// default HTTP/2 check applies to.
 		heuristic bool
-		// wantMajor is the required HTTP version of the response.
 		wantMajor int
 	}{
 		{

@@ -117,7 +117,6 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 	return conn, nil
 }
 
-// peerAddrPort extracts an IP address and port from a connected peer's net.Addr.
 func peerAddrPort(addr net.Addr) (netip.AddrPort, bool) {
 	if addr == nil {
 		return netip.AddrPort{}, false
