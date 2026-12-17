@@ -496,7 +496,7 @@ func TestDialContextRunsCallerHookForEachAddress(t *testing.T) {
 }
 
 // New copies the caller's dialer, and the policy's copy has the caller's dial
-// settings and resolver. New also sets callerControlContext from the caller's
+// settings and resolver. New also gives the proxy dialer the caller's
 // ControlContext hook and leaves that hook on the caller's dialer.
 func TestWithDialerCopiesDialer(t *testing.T) {
 	callerHook := func(context.Context, string, string, syscall.RawConn) error { return nil }
@@ -529,8 +529,8 @@ func TestWithDialerCopiesDialer(t *testing.T) {
 	if caller.ControlContext == nil {
 		t.Errorf("New(WithDialer(d)) cleared ControlContext on the caller's dialer, want it unchanged")
 	}
-	if p.callerControlContext == nil {
-		t.Errorf("New(WithDialer(d)) left callerControlContext nil, want the caller's ControlContext")
+	if p.proxyDialer.ControlContext == nil {
+		t.Errorf("New(WithDialer(d)) left the proxy dialer's ControlContext nil, want the caller's ControlContext")
 	}
 }
 
@@ -731,7 +731,7 @@ func TestControlContextZonedIPv4(t *testing.T) {
 			}
 			opts := reportOnlyOpts(tt.reportOnly, WithTarget("https://93.184.216.34"), WithDialer(d), denialRec.option())
 			p := mustPolicy(t, opts...)
-			ctrl := p.controlContext()
+			ctrl := p.dialer.ControlContext
 
 			err := ctrl(context.Background(), "tcp4", address, nil)
 
@@ -811,7 +811,7 @@ func TestControlContextRejectsInvalidAddresses(t *testing.T) {
 					t.Errorf("veto(%q) = _, nil, want an error", address)
 				}
 
-				err := p.controlContext()(context.Background(), "tcp", address, nil)
+				err := p.dialer.ControlContext(context.Background(), "tcp", address, nil)
 				if err == nil {
 					t.Fatalf("controlContext(%q) = nil, want an error", address)
 				}

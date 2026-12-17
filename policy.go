@@ -22,7 +22,6 @@ import (
 	"net/netip"
 	"net/url"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -76,12 +75,9 @@ type Policy struct {
 	// empty until then. The permitted set is classes plus recorded.
 	recorded classSet
 
-	// dialer is a non-nil copy of the configured dialer. The caller's
-	// control hooks are saved in callerControlContext and callerControl
-	// to run after the policy check.
-	dialer               *net.Dialer
-	callerControlContext func(context.Context, string, string, syscall.RawConn) error
-	callerControl        func(string, string, syscall.RawConn) error
+	// dialer is a non-nil copy of the configured dialer. Its ControlContext
+	// checks the policy and then runs the caller's control hooks.
+	dialer *net.Dialer
 
 	// proxyDialer connects to proxies using the caller's dial settings and
 	// control hooks. Proxy addresses are exempt from policy checks.
@@ -119,25 +115,22 @@ func New(opts ...Option) (*Policy, error) {
 			p.recorded = bit(Classify(p.targetID.addr))
 		}
 	}
-	p.dialer = c.dialer
-	p.dialerSupplied = c.dialer != nil
-	if p.dialer == nil {
-		// http.DefaultTransport dials with these settings.
-		p.dialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	}
-	p.callerControlContext, p.dialer.ControlContext = p.dialer.ControlContext, nil
-	p.callerControl, p.dialer.Control = p.dialer.Control, nil
 	p.reportOnly = c.reportOnly
 	p.onDenial = c.onDenial
-	// Proxy connections retain the caller's control hooks and bypass the
+	p.dialerSupplied = c.dialer != nil
+	d := c.dialer
+	if d == nil {
+		// http.DefaultTransport dials with these settings.
+		d = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	}
+	// Proxy connections keep the caller's control hooks and bypass the
 	// policy check.
-	proxyDialer := *p.dialer
-	proxyDialer.ControlContext = p.callerControlContext
-	proxyDialer.Control = p.callerControl
+	proxyDialer := *d
 	p.proxyDialer = &proxyDialer
 	// ControlContext checks the policy immediately before connect, then
 	// runs the caller's control hooks.
-	p.dialer.ControlContext = p.controlContext()
+	d.ControlContext, d.Control = p.controlContext(d.ControlContext, d.Control), nil
+	p.dialer = d
 	p.self = p
 	return p, nil
 }

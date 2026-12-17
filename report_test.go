@@ -640,7 +640,7 @@ func TestReportOnlyTargetAfterRecordingReportsOnce(t *testing.T) {
 			ReportOnly(),
 		)
 		ctx, td := withTargetDial(context.Background(), p)
-		ctrl := p.controlContext()
+		ctrl := p.dialer.ControlContext
 		if err := ctrl(ctx, "tcp4", hostPort("127.0.0.1", port), nil); err != nil {
 			t.Fatalf("candidate 1 controlContext = %v, want nil", err)
 		}

@@ -91,7 +91,7 @@ func (p *Policy) dialContext(ctx context.Context, network, address string) (net.
 	if d == nil {
 		// A zero Policy permits no address class. This dialer refuses
 		// every address.
-		d = &net.Dialer{ControlContext: p.controlContext()}
+		d = &net.Dialer{ControlContext: p.controlContext(nil, nil)}
 	}
 	conn, err := d.DialContext(ctx, network, address)
 	if err != nil {
@@ -129,17 +129,15 @@ func peerAddrPort(addr net.Addr) (netip.AddrPort, bool) {
 	return netip.AddrPort{}, false
 }
 
-// controlContext returns a hook that checks the address before calling the
-// caller's ControlContext or Control hook. net.Dialer calls it for each
-// candidate address immediately before connect, including both address
-// families in an RFC 6555 race.
+// controlContext returns a hook that checks the address before calling
+// callerContext or callerPlain, the caller's ControlContext and Control hooks.
+// net.Dialer calls it for each candidate address immediately before connect,
+// including both address families in an RFC 6555 race.
 //
 // The hook returns an error directly for an unparseable address parameter
 // without calling decide or the caller's hook. decide reports class denials
 // in report-only mode and permits the caller's hook to run.
-func (p *Policy) controlContext() func(context.Context, string, string, syscall.RawConn) error {
-	callerContext := p.callerControlContext
-	callerPlain := p.callerControl
+func (p *Policy) controlContext(callerContext func(context.Context, string, string, syscall.RawConn) error, callerPlain func(string, string, syscall.RawConn) error) func(context.Context, string, string, syscall.RawConn) error {
 	return func(ctx context.Context, network, address string, c syscall.RawConn) error {
 		denial, err := p.veto(ctx, address)
 		if err != nil {
